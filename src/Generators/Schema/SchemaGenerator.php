@@ -71,6 +71,35 @@ class SchemaGenerator implements GeneratorInterface
             ];
         }
 
+        if ($definition->isResource()) {
+            foreach ($definition->customActions() as $actionName => $actionConfig) {
+                $actionName = (string) $actionName;
+
+                if (!$definition->customActionHasSchema($actionName)) {
+                    continue;
+                }
+
+                $actionSchemaName = $definition->customActionSchemaName($actionName);
+                $actionSchemaPath = $this->files->getSchemaPath($module, $actionSchemaName);
+                $actionSchemaExists = $this->files->exists($actionSchemaPath);
+
+                if (!$actionSchemaExists) {
+                    $this->files->writeFile(
+                        $actionSchemaPath,
+                        $this->actionContent($definition, $actionName, $actionConfig),
+                        true,
+                    );
+                }
+
+                $results[] = [
+                    'name' => $actionSchemaName,
+                    'path' => 'schema/' . $actionSchemaName . '.json',
+                    'full_path' => $actionSchemaPath,
+                    'action' => $actionSchemaExists ? 'keep-user-schema' : 'created',
+                ];
+            }
+        }
+
         foreach ($definition->children as $child) {
             $this->generateNode(
                 $module,
@@ -93,6 +122,34 @@ class SchemaGenerator implements GeneratorInterface
                 'NAME' => $definition->schemaName(),
                 'TITLE' => $schema['title'] ?? $definition->title,
                 'DESCRIPTION' => $schema['description'] ?? '',
+                'PROPERTIES' => $this->json([]),
+                'REQUIRED' => $this->json([]),
+                'ADDITIONAL_PROPERTIES' => json_encode(
+                    $schema['additionalProperties'] ?? true,
+                    JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES,
+                ),
+            ],
+        );
+    }
+
+    protected function actionContent(
+        MenuDefinition $definition,
+        string $actionName,
+        array $actionConfig,
+    ): string {
+        $schema = is_array($actionConfig['schema'] ?? null)
+            ? $actionConfig['schema']
+            : [];
+
+        $defaultTitle = $actionConfig['title']
+            ?? $definition->customActionPermissionLabel($actionName);
+
+        return $this->stubs->renderFile(
+            'schema.stub',
+            [
+                'NAME' => $definition->customActionSchemaName($actionName),
+                'TITLE' => $schema['title'] ?? $defaultTitle,
+                'DESCRIPTION' => $schema['description'] ?? $definition->customActionPermissionLabel($actionName),
                 'PROPERTIES' => $this->json([]),
                 'REQUIRED' => $this->json([]),
                 'ADDITIONAL_PROPERTIES' => json_encode(

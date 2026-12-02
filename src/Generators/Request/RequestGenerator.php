@@ -87,7 +87,7 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
             $this->files->updateGeneratedBlock(
                 $path,
                 'generated-rules',
-                $this->buildRules($schema),
+                $this->buildRules($schema, $definition),
             );
 
             return [
@@ -107,7 +107,7 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
             $updated = GeneratedBlock::replace(
                 $upgraded,
                 'generated-rules',
-                $this->buildRules($schema),
+                $this->buildRules($schema, $definition),
             );
 
             $this->files->writeFile($path, $updated, true);
@@ -134,7 +134,7 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
         return GeneratedBlock::replace(
             $content,
             'generated-rules',
-            $this->buildRules($schema),
+            $this->buildRules($schema, $definition),
         );
     }
 
@@ -203,7 +203,7 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
         );
     }
 
-    protected function buildRules(SchemaDefinition $schema): string
+    protected function buildRules(SchemaDefinition $schema, ?MenuDefinition $definition = null): string
     {
         if (!$this->support->featureEnabled('request', 'schema_rules')) {
             return '        return [];';
@@ -213,6 +213,29 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
 
         if ($rules === []) {
             return '        return [];';
+        }
+
+        $autoCodeColumn = null;
+        if ($definition !== null) {
+            $codeRule = app(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class)
+                ->resolveRuleForTable(
+                    $definition->tableName(),
+                    $definition->module,
+                    array_keys($schema->properties()),
+                );
+
+            $autoCodeColumn = $codeRule['column'] ?? null;
+        }
+
+        if ($autoCodeColumn !== null && isset($rules[$autoCodeColumn]) && is_array($rules[$autoCodeColumn])) {
+            $rules[$autoCodeColumn] = array_values(array_unique(array_map(
+                static fn ($r) => $r === 'required' ? 'nullable' : $r,
+                $rules[$autoCodeColumn],
+            )));
+
+            if (!in_array('nullable', $rules[$autoCodeColumn], true)) {
+                array_unshift($rules[$autoCodeColumn], 'nullable');
+            }
         }
 
         $lines = [

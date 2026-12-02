@@ -3,7 +3,7 @@
 namespace Bitsnio\AsasFlow\Features\Tenancy;
 
 use Bitsnio\AsasFlow\Features\Tenancy\Http\Middleware\InitializeTenancy;
-use Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext;
+use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\ServiceProvider;
 
 class TenancyServiceProvider extends ServiceProvider
@@ -31,9 +31,15 @@ class TenancyServiceProvider extends ServiceProvider
         $router = $this->app['router'];
 
         // Apply to all module routes
-        $router->matched(function ($route, $request) {
+        $router->matched(function ($event, $request = null) {
+            $route = $event instanceof RouteMatched ? $event->route : $event;
+
+            if (!is_object($route) || !method_exists($route, 'getName')) {
+                return;
+            }
+
             $name = $route->getName() ?? '';
-            
+
             if (str_starts_with($name, 'module.')) {
                 $route->middleware('asasflow.tenancy');
             }

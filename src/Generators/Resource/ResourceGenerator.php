@@ -190,18 +190,21 @@ class ResourceGenerator implements GeneratorInterface, SchemaArtifactGeneratorIn
 
         $fields = ['id'];
 
-        if ($definition !== null) {
-            foreach ($this->tenancyFields($definition) as $tenancyField) {
-                $fields[] = $tenancyField;
-            }
-        }
-
         foreach ($properties as $field => $property) {
             if ($this->shouldExcludeField((string) $field, is_array($property) ? $property : [])) {
                 continue;
             }
 
             $fields[] = (string) $field;
+        }
+
+        if ($definition !== null) {
+            $codeRule = app(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class)
+                ->resolveConfiguredRuleForTable($definition->tableName(), $definition->module);
+
+            if ($codeRule !== null && !in_array($codeRule['column'], $fields, true)) {
+                $fields[] = $codeRule['column'];
+            }
         }
 
         $fields = array_values(array_unique($fields));
@@ -236,34 +239,5 @@ class ResourceGenerator implements GeneratorInterface, SchemaArtifactGeneratorIn
             ?? null;
 
         return $inputType === 'password';
-    }
-
-    /**
-     * Include tenant_id and site_id on tenant-scoped resources to match ModelGenerator::buildFillable().
-     *
-     * @return array<int, string>
-     */
-    protected function tenancyFields(MenuDefinition $definition): array
-    {
-        $table = $definition->tableName();
-
-        if (
-            config('asasflow.tenancy.database_strategy', 'single') !== 'single'
-            || ($definition->config['tenancy'] ?? true) === false
-            || in_array($table, config('asasflow.tenancy.exempt_tables', ['tenants', 'tenant_domains']), true)
-        ) {
-            return [];
-        }
-
-        $fields = [(string) config('asasflow.tenancy.tenant_column', 'tenant_id')];
-
-        $siteEnabled = (bool) config('asasflow.tenancy.site_enabled', true);
-        $siteExempt = config('asasflow.tenancy.site_exempt_tables', ['sites', 'roles']);
-
-        if ($siteEnabled && !in_array($table, $siteExempt, true) && ($definition->config['site'] ?? true) !== false) {
-            $fields[] = (string) config('asasflow.tenancy.site_column', 'site_id');
-        }
-
-        return $fields;
     }
 }

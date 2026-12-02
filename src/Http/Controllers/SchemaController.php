@@ -31,6 +31,10 @@ class SchemaController extends Controller
             return $this->successResponse($data, 'Schema retrieved successfully.');
         } catch (ModelNotFoundException) {
             return $this->notFoundResponse("Record [{$id}] not found for schema link [{$link}].");
+        } catch (\InvalidArgumentException $e) {
+            $status = str_contains($e->getMessage(), 'not found') ? 404 : 422;
+
+            return $this->errorResponse($e->getMessage(), $status);
         } catch (Throwable $e) {
             return $this->notFoundResponse($e->getMessage());
         }

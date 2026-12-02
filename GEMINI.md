@@ -53,7 +53,7 @@ AsasFlow is a Laravel package (`Bitsnio\AsasFlow\`) for building modular API app
    - Generated modules default to `Modules\<ModuleName>\` (configurable via `config('asasflow.modules.namespace')`).
 4. **Permissions Convention**:
    - Resource CRUD permissions follow the menu path: `<group>.<resource>.(view|create|update|delete)`.
-   - Custom resource actions append `.execute`: `<group>.<resource>.<action>.execute`.
+   - Custom resource actions use the action key directly without `.execute`: `<group>.<resource>.<action>`.
 5. **Testing**:
    - Run tests with `./vendor/bin/pest` (or `./vendor/bin/phpunit`).
    - Feature-specific tests can reside alongside features (e.g., `src/Features/Settings/Tests`, `src/Generators/Tests`) or in `tests/Unit` and `tests/Feature`.

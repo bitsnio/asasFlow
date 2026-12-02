@@ -58,6 +58,7 @@ class AsasFlowServiceProvider extends ServiceProvider
         $this->app->alias(PermissionService::class, 'asasflow.permission');
 
         $this->app->singleton(PaginationResolver::class);
+        $this->app->singleton(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class);
         $this->app->singleton(ApiResponseFactory::class);
         $this->app->alias(ApiResponseFactory::class, 'asasflow.response');
         $this->app->singleton(DropdownService::class);

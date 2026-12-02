@@ -28,4 +28,24 @@ class Role extends SpatieRole
     protected $casts = [
         'is_active' => 'boolean',
     ];
+
+    /**
+     * Format the role's assigned permissions as either a flat array of permission names
+     * or an array of ['label' => ..., 'value' => ...] objects for frontend dropdowns.
+     *
+     * @return array<int, string|array{label: string, value: string}>
+     */
+    public function getFormattedPermissions(bool $labelValueFormat = true): array
+    {
+        $this->loadMissing('permissions');
+
+        if (!$labelValueFormat) {
+            return $this->permissions->pluck('name')->values()->all();
+        }
+
+        return $this->permissions->map(fn ($permission): array => [
+            'label' => (string) ($permission->description ?: $permission->name),
+            'value' => (string) $permission->name,
+        ])->values()->all();
+    }
 }

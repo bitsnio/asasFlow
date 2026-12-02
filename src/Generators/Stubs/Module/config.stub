@@ -1,5 +1,27 @@
 <?php
 
 return [
-    // Module-specific configuration.
+    /*
+    |--------------------------------------------------------------------------
+    | Automatic Code & Document Number Generation
+    |--------------------------------------------------------------------------
+    |
+    | Define table-level code generation rules for this module.
+    | Each key is the database table name, and its config specifies:
+    | - 'column': Target column name (defaults to 'code')
+    | - 'prefix': Short uppercase prefix (e.g. 'SITE', 'CAT', 'WO')
+    | - 'padding': Zero-padding length for the sequence number (defaults to 4)
+    | - 'include_year': Include current 4-digit year, e.g. WO-2026-0001 (defaults to false)
+    | - 'separator': Delimiter between segments (defaults to '-')
+    | - 'allow_manual_override': Allow user-supplied code if provided (defaults to true)
+    |
+    */
+    'codes' => [
+        // 'items' => [
+        //     'column' => 'code',
+        //     'prefix' => 'ITM',
+        //     'padding' => 4,
+        //     'include_year' => false,
+        // ],
+    ],
 ];

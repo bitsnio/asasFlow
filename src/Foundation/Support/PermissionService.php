@@ -190,9 +190,14 @@ class PermissionService
      */
     public function getRolePermissions(
         int|string $role,
-        string $guardName = 'api'
-    ): Collection {
+        string $guardName = 'api',
+        bool $labelValueFormat = false,
+    ): Collection|array {
         $roleModel = $this->resolveRole($role, $guardName);
+
+        if ($labelValueFormat) {
+            return $roleModel->getFormattedPermissions(true);
+        }
 
         return $roleModel
             ->permissions()
@@ -205,11 +210,12 @@ class PermissionService
      */
     public function assignPermissionsToRole(
         int|string $role,
-        array $permissionNames,
+        ?array $permissionNames = [],
         bool $sync = true,
         string $guardName = 'api'
     ): Role {
         $roleModel = $this->resolveRole($role, $guardName);
+        $permissionNames = $this->normalizePermissionNames($permissionNames);
 
         $this->ensurePermissionNamesExist($permissionNames, $guardName);
 
@@ -233,12 +239,12 @@ class PermissionService
      */
     public function updateRolePermissions(
         int|string $role,
-        array $permissionNames,
+        ?array $permissionNames = [],
         string $guardName = 'api'
     ): Role {
         return $this->assignPermissionsToRole(
             $role,
-            $permissionNames,
+            $permissionNames ?? [],
             true,
             $guardName
         );
@@ -249,10 +255,11 @@ class PermissionService
      */
     public function addPermissionsToRole(
         int|string $role,
-        array $permissionsToAdd,
+        ?array $permissionsToAdd = [],
         string $guardName = 'api'
     ): array {
         $roleModel = $this->resolveRole($role, $guardName);
+        $permissionsToAdd = $this->normalizePermissionNames($permissionsToAdd);
 
         $this->ensurePermissionNamesExist($permissionsToAdd, $guardName);
 
@@ -278,10 +285,11 @@ class PermissionService
      */
     public function revokePermissionsFromRole(
         int|string $role,
-        array $permissionsToRemove,
+        ?array $permissionsToRemove = [],
         string $guardName = 'api'
     ): array {
         $roleModel = $this->resolveRole($role, $guardName);
+        $permissionsToRemove = $this->normalizePermissionNames($permissionsToRemove);
 
         $currentPermissions = $roleModel->permissions()->pluck('name')->toArray();
         $existingPermissionsToRemove = array_values(array_intersect($permissionsToRemove, $currentPermissions));
@@ -306,26 +314,27 @@ class PermissionService
     public function createRoleWithModuleBasedPermissions(
         string $roleName,
         ?string $roleDescription,
-        string|array $moduleNames,
-        array $permissionNames = [],
-        array $exceptPermissions = [],
+        string|array|null $moduleNames,
+        ?array $permissionNames = [],
+        ?array $exceptPermissions = [],
         string $guardName = 'api'
     ): array {
-        $modules = is_array($moduleNames) ? $moduleNames : [$moduleNames];
+        $modules = is_array($moduleNames)
+            ? array_values(array_filter($moduleNames))
+            : ($moduleNames !== null && $moduleNames !== '' ? [$moduleNames] : []);
+        $permissionNames = $this->normalizePermissionNames($permissionNames);
+        $exceptPermissions = $this->normalizePermissionNames($exceptPermissions);
 
         $allModulePermissions = [];
-        foreach ($modules as $module) {
+        $targetModules = (!empty($permissionNames) || empty($modules))
+            ? [null]
+            : $modules;
+
+        foreach ($targetModules as $module) {
             $perms = $this->getAllPermissions($module, true);
             foreach ($perms as $perm) {
                 $allModulePermissions[$perm['value']] = $perm;
             }
-        }
-
-        if (!empty($exceptPermissions)) {
-            $allModulePermissions = array_filter(
-                $allModulePermissions,
-                fn(array $perm) => !in_array($perm['value'], $exceptPermissions, true)
-            );
         }
 
         if (!empty($permissionNames)) {
@@ -335,12 +344,20 @@ class PermissionService
             );
         }
 
+        if (!empty($exceptPermissions)) {
+            $allModulePermissions = array_filter(
+                $allModulePermissions,
+                fn(array $perm) => !in_array($perm['value'], $exceptPermissions, true)
+            );
+        }
+
         $this->ensurePermissionsExist(array_values($allModulePermissions), $guardName);
 
         $roleAttributes = ['name' => $roleName, 'guard_name' => $guardName];
+        $roleValues = $roleDescription !== null ? ['description' => $roleDescription] : [];
         $role = Role::updateOrCreate(
             $roleAttributes,
-            ['description' => $roleDescription]
+            $roleValues
         );
 
         $role->syncPermissions(array_column($allModulePermissions, 'value'));
@@ -389,14 +406,14 @@ class PermissionService
         $results = [];
 
         foreach ($arrayUserIds as $userId) {
-            $user = $userModelClass::find($userId);
+            $userQuery = method_exists($userModelClass, 'scopeWithoutSiteScope')
+                ? $userModelClass::withoutSiteScope()
+                : $userModelClass::query();
+
+            $user = $userQuery->find($userId);
 
             if (!$user) {
-                $results[$userId] = [
-                    'success' => false,
-                    'message' => 'User not found',
-                ];
-                continue;
+                throw new \InvalidArgumentException("User [{$userId}] not found in the current tenant.");
             }
 
             $replaceExisting
@@ -404,9 +421,9 @@ class PermissionService
                 : $user->assignRole($roleModels);
 
             $results[$userId] = [
-                'success' => true,
+                'user_id' => $user->id,
                 'user_name' => $user->name ?? trim(($user->firstName ?? '') . ' ' . ($user->lastName ?? '')),
-                'assigned_roles' => $roleModels->pluck('name')->toArray(),
+                'assigned_roles' => $roleModels->pluck('name')->values()->toArray(),
             ];
         }
 
@@ -447,6 +464,35 @@ class PermissionService
         }
 
         return $query->where('name', $role)->firstOrFail();
+    }
+
+    /**
+     * Normalize an array of permission strings or ['label' => ..., 'value' => ...] objects
+     * into a clean array of non-empty permission name strings.
+     *
+     * @param  ?array<int, mixed>  $permissions
+     * @return array<int, string>
+     */
+    protected function normalizePermissionNames(?array $permissions): array
+    {
+        if (empty($permissions)) {
+            return [];
+        }
+
+        $names = [];
+
+        foreach ($permissions as $item) {
+            if (is_string($item) && trim($item) !== '') {
+                $names[] = trim($item);
+            } elseif (is_array($item)) {
+                $val = $item['value'] ?? $item['name'] ?? null;
+                if (is_string($val) && trim($val) !== '') {
+                    $names[] = trim($val);
+                }
+            }
+        }
+
+        return array_values(array_unique($names));
     }
 
     protected function ensurePermissionsExist(

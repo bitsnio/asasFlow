@@ -132,7 +132,7 @@ PHP;
         ->toContain("'name' => ['required', 'string', 'min:2', 'max:125']");
 });
 
-it('prepends id, includes tenancy fields, and excludes password/writeOnly fields in ResourceGenerator', function () {
+it('prepends id, includes only schema-defined fields, and excludes password/writeOnly fields in ResourceGenerator', function () {
     $generator = app(ResourceGenerator::class);
 
     $userDef = new MenuDefinition(
@@ -175,10 +175,10 @@ it('prepends id, includes tenancy fields, and excludes password/writeOnly fields
     expect($syncResult['action'])->toBe('updated')
         ->and($content)
         ->toContain("'id' => \$this->id,")
-        ->toContain("'tenant_id' => \$this->tenant_id,")
-        ->toContain("'site_id' => \$this->site_id,")
         ->toContain("'firstName' => \$this->firstName,")
         ->toContain("'email' => \$this->email,")
+        ->not->toContain("'tenant_id'")
+        ->not->toContain("'site_id'")
         ->not->toContain("'password'")
         ->not->toContain("'secretPin'");
 });

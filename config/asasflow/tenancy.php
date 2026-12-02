@@ -2,7 +2,7 @@
 
 return [
     // Enable multi-tenancy
-    'enabled' => env('ASASFLOW_TENANCY_ENABLED', false),
+    'enabled' => env('ASASFLOW_TENANCY_ENABLED', true),
 
     // Database strategy: 'single' (tenant_id/site_id columns) or 'separate' (per-tenant DB)
     'database_strategy' => env('ASASFLOW_TENANCY_DB_STRATEGY', 'single'),
@@ -17,6 +17,9 @@ return [
 
     // Tables that belong to the central landlord and NEVER get tenant_id or site_id
     'exempt_tables' => [
+        'asasflow_tenants',
+        'asasflow_tenant_domains',
+        'asasflow_code_sequences',
         'tenants',
         'tenant_domains',
         'permissions',

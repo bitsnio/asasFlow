@@ -174,9 +174,18 @@ class MenuDefinition
             . $this->resourceClass;
     }
 
+    /**
+     * Build the sub-namespace (and folder path) for generated classes.
+     *
+     * The first path segment is the module root (e.g. "Core"). Generated
+     * classes already live inside the module, so that segment is dropped to
+     * avoid a redundant folder like Http/Controllers/Core/Access/...
+     */
     protected function relativeNamespace(
         array $segments
     ): string {
+        array_shift($segments);
+
         return implode(
             '\\',
             array_map(
@@ -308,17 +317,16 @@ class MenuDefinition
     }
 
     /**
-     * Preserve the existing action permission naming convention.
+     * Build the action permission key without '.execute'.
      *
      * Example:
-     * organization.companies.approve.execute
+     * core.access.users.suspend
      */
     public function customActionPermissionKey(string $name): string
     {
         return $this->permissionKey()
             . '.'
-            . Str::kebab($name)
-            . '.execute';
+            . Str::kebab($name);
     }
 
     /**
@@ -329,5 +337,99 @@ class MenuDefinition
         return $this->routePath()
             . '/'
             . Str::kebab($name);
+    }
+
+    /**
+     * Icon for a custom action (defaults to PrimeIcons 'pi pi-bolt').
+     */
+    public function customActionIcon(string $name): string
+    {
+        $action = $this->customActions()[$name] ?? [];
+        $icon = $action['icon'] ?? null;
+
+        return is_string($icon) && trim($icon) !== ''
+            ? trim($icon)
+            : 'pi pi-bolt';
+    }
+
+    /**
+     * Execution scope for a custom action: 'row' | 'bulk' | 'page' (defaults to 'bulk').
+     */
+    public function customActionScope(string $name): string
+    {
+        $action = $this->customActions()[$name] ?? [];
+        $scope = strtolower((string) ($action['scope'] ?? 'bulk'));
+
+        return in_array($scope, ['row', 'bulk', 'page'], true)
+            ? $scope
+            : 'bulk';
+    }
+
+    /**
+     * Whether the action requires user confirmation before running (defaults to true).
+     */
+    public function customActionConfirm(string $name): bool
+    {
+        $action = $this->customActions()[$name] ?? [];
+
+        return (bool) ($action['confirm'] ?? true);
+    }
+
+    /**
+     * Presentation mode when the action has a schema: 'dialog' | 'page' (defaults to 'dialog').
+     */
+    public function customActionPresentation(string $name): string
+    {
+        $action = $this->customActions()[$name] ?? [];
+        $presentation = strtolower((string) ($action['presentation'] ?? 'dialog'));
+
+        return in_array($presentation, ['dialog', 'page'], true)
+            ? $presentation
+            : 'dialog';
+    }
+
+    /**
+     * Determine whether a custom action is configured to use a schema.
+     */
+    public function customActionHasSchema(string $name): bool
+    {
+        $action = $this->customActions()[$name] ?? [];
+        $schema = $action['schema'] ?? false;
+
+        if (is_bool($schema)) {
+            return $schema;
+        }
+
+        if (is_string($schema)) {
+            return trim($schema) !== '';
+        }
+
+        if (is_array($schema)) {
+            return ($schema['enabled'] ?? true) !== false;
+        }
+
+        return false;
+    }
+
+    /**
+     * Schema filename (without .json) for a custom action.
+     *
+     * Example:
+     * resource "users" + action "suspend" => "users.suspend"
+     */
+    public function customActionSchemaName(string $name): string
+    {
+        $action = $this->customActions()[$name] ?? [];
+        $schema = $action['schema'] ?? null;
+
+        if (is_string($schema) && trim($schema) !== '') {
+            return (string) preg_replace('/\.json$/i', '', trim($schema));
+        }
+
+        if (is_array($schema) && !empty($schema['name']) && is_string($schema['name'])) {
+            return (string) preg_replace('/\.json$/i', '', trim($schema['name']));
+        }
+
+        return Str::kebab($this->name) . '.' . Str::kebab($name);
     }
 }

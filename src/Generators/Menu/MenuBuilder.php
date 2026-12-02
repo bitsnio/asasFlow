@@ -21,6 +21,17 @@ class MenuBuilder
         'DELETE',
     ];
 
+    protected const ACTION_SCOPES = [
+        'row',
+        'bulk',
+        'page',
+    ];
+
+    protected const ACTION_PRESENTATIONS = [
+        'dialog',
+        'page',
+    ];
+
     public function build(array $menu): array
     {
         $module = $menu['module'] ?? null;
@@ -225,6 +236,28 @@ class MenuBuilder
                         "Invalid method [{$method}] for action "
                             . "[{$actionName}] on resource [{$name}]."
                     );
+                }
+
+                if (isset($actionConfig['scope'])) {
+                    $scope = strtolower((string) $actionConfig['scope']);
+                    if (!in_array($scope, self::ACTION_SCOPES, true)) {
+                        throw new InvalidArgumentException(
+                            "Invalid scope [{$actionConfig['scope']}] for action "
+                                . "[{$actionName}] on resource [{$name}]. Allowed scopes: "
+                                . implode(', ', self::ACTION_SCOPES)
+                        );
+                    }
+                }
+
+                if (isset($actionConfig['presentation'])) {
+                    $presentation = strtolower((string) $actionConfig['presentation']);
+                    if (!in_array($presentation, self::ACTION_PRESENTATIONS, true)) {
+                        throw new InvalidArgumentException(
+                            "Invalid presentation [{$actionConfig['presentation']}] for action "
+                                . "[{$actionName}] on resource [{$name}]. Allowed presentations: "
+                                . implode(', ', self::ACTION_PRESENTATIONS)
+                        );
+                    }
                 }
             }
         }

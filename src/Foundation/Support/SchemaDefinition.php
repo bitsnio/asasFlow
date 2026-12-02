@@ -130,7 +130,7 @@ class SchemaDefinition
         $casts = [];
 
         foreach ($this->properties() as $name => $property) {
-            if (!is_array($property) || $this->isRelationProperty($property)) {
+            if (!is_array($property) || $this->isRelationProperty($property) || $this->isVirtualProperty($property)) {
                 continue;
             }
 
@@ -168,7 +168,7 @@ class SchemaDefinition
         $columns = [];
 
         foreach ($this->properties() as $name => $property) {
-            if (!is_array($property) || $this->isRelationProperty($property)) {
+            if (!is_array($property) || $this->isRelationProperty($property) || $this->isVirtualProperty($property)) {
                 continue;
             }
 
@@ -196,7 +196,7 @@ class SchemaDefinition
         $fillable = [];
 
         foreach ($this->properties() as $name => $property) {
-            if (is_array($property) && $this->isRelationProperty($property)) {
+            if (is_array($property) && ($this->isRelationProperty($property) || $this->isVirtualProperty($property))) {
                 continue;
             }
 
@@ -204,6 +204,16 @@ class SchemaDefinition
         }
 
         return $fillable;
+    }
+
+    /**
+     * Check whether a schema property is marked as a UI-only / virtual filter field (not persisted in DB).
+     */
+    public function isVirtualProperty(array $property): bool
+    {
+        return ($property['virtual'] ?? false) === true
+            || ($property['filterOnly'] ?? false) === true
+            || ($property['persist'] ?? true) === false;
     }
 
     /**

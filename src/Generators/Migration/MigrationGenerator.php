@@ -215,6 +215,21 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
             $columns[$name] = $column;
         }
 
+        $codeRule = app(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class)
+            ->resolveConfiguredRuleForTable($table, $definition->module);
+
+        if ($codeRule !== null && !isset($columns[$codeRule['column']])) {
+            $columns[$codeRule['column']] = [
+                'name' => $codeRule['column'],
+                'type' => 'string',
+                'nullable' => true,
+                'default' => null,
+                'enum' => null,
+                'format' => null,
+                'maxLength' => 100,
+            ];
+        }
+
         return $columns;
     }
 
@@ -257,6 +272,21 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
             }
 
             $columns[$name] = $column;
+        }
+
+        $codeRule = app(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class)
+            ->resolveConfiguredRuleForTable($childTable, $definition->module);
+
+        if ($codeRule !== null && !isset($columns[$codeRule['column']])) {
+            $columns[$codeRule['column']] = [
+                'name' => $codeRule['column'],
+                'type' => 'string',
+                'nullable' => true,
+                'default' => null,
+                'enum' => null,
+                'format' => null,
+                'maxLength' => 100,
+            ];
         }
 
         return $columns;

@@ -132,3 +132,93 @@ it('extracts consistent metadata for empty results, out-of-range pages, simple p
         'has_more_pages' => false,
     ]);
 });
+
+it('applies filters (boolean_equal, contains, etc.), search, sort, and direction alongside BelongsToTenant scoping', function () {
+    Schema::dropIfExists('test_branches');
+    Schema::create('test_branches', function (Blueprint $table) {
+        $table->id();
+        $table->unsignedBigInteger('tenant_id');
+        $table->unsignedBigInteger('site_id')->nullable();
+        $table->string('name');
+        $table->string('code');
+        $table->boolean('is_active')->default(true);
+        $table->timestamps();
+    });
+
+    $branchModel = new class extends \Illuminate\Database\Eloquent\Model {
+        use \Bitsnio\AsasFlow\Features\Tenancy\Traits\BelongsToTenant;
+
+        protected $table = 'test_branches';
+        protected $fillable = ['tenant_id', 'site_id', 'name', 'code', 'is_active'];
+        protected $casts = ['is_active' => 'boolean'];
+    };
+
+    \Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext::reset();
+
+    // Authenticate a fake user belonging to tenant 1, site 10
+    $authUser = new class extends \Illuminate\Foundation\Auth\User {
+        protected $guarded = [];
+    };
+    $authUser->forceFill(['id' => 99, 'tenant_id' => 1, 'site_id' => 10]);
+    auth('api')->setUser($authUser);
+
+    // Created via model -> auto-populates tenant_id=1, site_id=10
+    $b1 = $branchModel->newInstance(['name' => 'Zeta Branch Office', 'code' => 'ZBO', 'is_active' => true]);
+    $b1->save();
+
+    $b2 = $branchModel->newInstance(['name' => 'Alpha Branch Hub', 'code' => 'ABH', 'is_active' => true]);
+    $b2->save();
+
+    $b3 = $branchModel->newInstance(['name' => 'Inactive Branch', 'code' => 'INB', 'is_active' => false]);
+    $b3->save();
+
+    // Another site in same tenant (site_id = 20)
+    $b4 = $branchModel->newInstance(['tenant_id' => 1, 'site_id' => 20, 'name' => 'Beta Branch Site 20', 'code' => 'BBS', 'is_active' => true]);
+    $b4->save();
+
+    // Another tenant (tenant_id = 2, site_id = 10)
+    $b5 = $branchModel->newInstance(['tenant_id' => 2, 'site_id' => 10, 'name' => 'Other Tenant Branch', 'code' => 'OTB', 'is_active' => true]);
+    $b5->save();
+
+    // 1. Default query scopes to tenant_id=1 AND site_id=10 (3 records)
+    expect($branchModel->newQuery()->count())->toBe(3);
+
+    // 2. Escape hatches: withoutSiteScope / tenantScopeOnly returns all 4 records in tenant 1
+    expect($branchModel->newQuery()->withoutSiteScope()->count())->toBe(4)
+        ->and($branchModel->newQuery()->tenantScopeOnly()->count())->toBe(4);
+
+    // 3. Escape hatch: withoutTenantScopes returns all 5 records across all tenants
+    expect($branchModel->newQuery()->withoutTenantScopes()->count())->toBe(5);
+
+    // 4. Escape hatch: forTenant(2) and forSite(20)
+    expect($branchModel->newQuery()->forTenant(2)->count())->toBe(1)
+        ->and($branchModel->newQuery()->forSite(20)->count())->toBe(1);
+
+    // 5. Runtime closure: TenantContext::withoutScoping()
+    $unscopedCount = \Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext::withoutScoping(
+        fn () => $branchModel->newQuery()->count()
+    );
+    expect($unscopedCount)->toBe(5);
+
+    // 6. Full PaginationResolver query with filters, search, sort & direction:
+    // GET /{link}?page=1&per_page=15&filters=[{"column":"is_active","operator":"boolean_equal","value":true}]&search=branch&sort=name&direction=asc
+    $request = Request::create('/api/branches', 'GET', [
+        'page' => 1,
+        'per_page' => 15,
+        'filters' => json_encode([
+            ['column' => 'is_active', 'operator' => 'boolean_equal', 'value' => true],
+        ]),
+        'search' => 'Branch',
+        'sort' => 'name',
+        'direction' => 'asc',
+    ]);
+
+    $resolver = app(PaginationResolver::class);
+    $result = $resolver->paginate($branchModel->newQuery(), 15, false, $request);
+
+    expect($result->total())->toBe(2)
+        ->and($result->items()[0]->name)->toBe('Alpha Branch Hub')
+        ->and($result->items()[1]->name)->toBe('Zeta Branch Office');
+
+    \Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext::reset();
+});

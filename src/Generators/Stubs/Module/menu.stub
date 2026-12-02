@@ -10,6 +10,7 @@ return [
     'module' => [
         'name' => '{{ MODULE }}',
         'title' => '{{ MODULE_TITLE }}',
+        'icon' => 'grid-outline',
 
         'middleware' => [
             'api',
@@ -33,6 +34,7 @@ return [
             [
                 'name' => 'organization',
                 'title' => 'Organization',
+                'icon' => 'layers-outline',
 
                 'children' => [
 
@@ -49,6 +51,7 @@ return [
                         'name' => 'companies',
                         'title' => 'Companies',
                         'type' => 'resource',
+                        'icon' => 'briefcase-outline',
 
                         'model' => true,
 
@@ -75,37 +78,16 @@ return [
                             'delete' => 'Delete companies',
                         ],
 
-                        'children' => [
-
-                            /*
-                            |--------------------------------------------------------------------------
-                            | ACTION
-                            |--------------------------------------------------------------------------
-                            |
-                            | Custom endpoint.
-                            |
-                            | No controller_method is required.
-                            | The generated controller can be implemented later.
-                            |
-                            */
-
-                            [
-                                'name' => 'approve',
-                                'title' => 'Approve Company',
-                                'type' => 'action',
-
+                        'actions' => [
+                            'approve' => [
                                 'method' => 'POST',
-                                'path' => '{company}/approve',
-
-                                'controller' => [
-                                    'class' => 'CompanyActionController',
-                                ],
-
-                                'permissions' => [
-                                    'execute' => 'Approve companies',
-                                ],
+                                'permissionLabel' => 'Approve companies',
+                                'icon' => 'pi pi-check-circle',
+                                'scope' => 'bulk',
+                                'confirm' => true,
+                                'schema' => false,
+                                'presentation' => 'dialog',
                             ],
-
                         ],
                     ],
 
@@ -119,6 +101,7 @@ return [
                         'name' => 'sites',
                         'title' => 'Sites',
                         'type' => 'resource',
+                        'icon' => 'pin-outline',
                         'model' => true,
                     ],
                 ],

@@ -12,9 +12,11 @@
     - [Settings](/{{route}}/{{version}}/features/settings)
     - [Cache](/{{route}}/{{version}}/features/cache)
 - ## How To Use
+    - [Schema Formatting & Scenarios](/{{route}}/{{version}}/how_to_use/schema_formatting)
     - [Unified Responses & Pagination](/{{route}}/{{version}}/how_to_use/responses_and_pagination)
     - [Schema Dropdowns](/{{route}}/{{version}}/how_to_use/dropdowns)
     - [Filters And Pagination](/{{route}}/{{version}}/how_to_use/filters_and_pagination)
+    - [Automatic Code Generation](/{{route}}/{{version}}/how_to_use/code_generation)
     - [Host Application & Module Testing](/{{route}}/{{version}}/how_to_use/testing_modules)
     - [Automatic CORS & Modular Config](/{{route}}/{{version}}/how_to_use/cors)
     

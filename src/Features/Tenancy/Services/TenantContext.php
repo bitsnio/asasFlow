@@ -10,14 +10,22 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth;
 use RuntimeException;
+use Throwable;
 
 class TenantContext
 {
     protected static ?Model $currentTenant = null;
+    protected static int|string|null $currentTenantId = null;
     protected static int|string|null $currentSiteId = null;
     protected static bool $initialized = false;
     protected static ?string $originalPrefix = null;
+    protected static bool $scopingDisabled = false;
+    protected static bool $siteScopingDisabled = false;
+    protected static bool $resolvingAuthUser = false;
+    protected static mixed $cachedAuthUser = null;
+    protected static ?int $cachedRequestId = null;
 
     /**
      * Initialize tenant (and optional site) from request.
@@ -114,6 +122,7 @@ class TenantContext
     public static function setTenant(Model $tenant): void
     {
         self::$currentTenant = $tenant;
+        self::$currentTenantId = $tenant->getKey();
 
         if (self::$originalPrefix === null) {
             self::$originalPrefix = (string) config('cache.prefix');
@@ -129,6 +138,11 @@ class TenantContext
         app()->instance($tenant::class, $tenant);
     }
 
+    public static function setTenantId(int|string|null $tenantId): void
+    {
+        self::$currentTenantId = $tenantId;
+    }
+
     public static function setSiteId(int|string|null $siteId): void
     {
         self::$currentSiteId = $siteId;
@@ -141,12 +155,169 @@ class TenantContext
 
     public static function getTenantId(): int|string|null
     {
-        return self::getCurrentTenant()?->getKey();
+        if (self::$currentTenantId !== null) {
+            return self::$currentTenantId;
+        }
+
+        $explicit = self::getCurrentTenant()?->getKey();
+        if ($explicit !== null) {
+            return $explicit;
+        }
+
+        $tenantCol = (string) config('asasflow.tenancy.tenant_column', 'tenant_id');
+        $user = self::resolveAuthenticatedUser();
+
+        if ($user instanceof Model) {
+            $userTenantId = $user->getAttribute($tenantCol);
+            if ($userTenantId !== null && $userTenantId !== '') {
+                return $userTenantId;
+            }
+        } elseif (is_object($user) && isset($user->{$tenantCol}) && $user->{$tenantCol} !== '') {
+            return $user->{$tenantCol};
+        }
+
+        return null;
     }
 
     public static function getSiteId(): int|string|null
     {
-        return self::$currentSiteId;
+        if (self::$currentSiteId !== null) {
+            return self::$currentSiteId;
+        }
+
+        $siteCol = (string) config('asasflow.tenancy.site_column', 'site_id');
+        $user = self::resolveAuthenticatedUser();
+
+        if ($user instanceof Model) {
+            $userSiteId = $user->getAttribute($siteCol);
+            if ($userSiteId !== null && $userSiteId !== '') {
+                return $userSiteId;
+            }
+        } elseif (is_object($user) && isset($user->{$siteCol}) && $user->{$siteCol} !== '') {
+            return $user->{$siteCol};
+        }
+
+        return null;
+    }
+
+    /**
+     * Safely resolve the authenticated user with re-entrancy protection
+     * so querying the Users model during JWT authentication never recurses.
+     */
+    public static function resolveAuthenticatedUser(): mixed
+    {
+        if (self::$resolvingAuthUser) {
+            return null;
+        }
+
+        self::$resolvingAuthUser = true;
+
+        try {
+            if (function_exists('auth')) {
+                foreach (['api', null] as $guard) {
+                    try {
+                        $guardInstance = auth($guard);
+                        if (method_exists($guardInstance, 'hasUser') && $guardInstance->hasUser()) {
+                            return $guardInstance->user();
+                        }
+                    } catch (Throwable) {
+                        // Guard may not be defined in minimal test environments
+                    }
+                }
+            }
+
+            $requestId = app()->bound('request') ? spl_object_id(app('request')) : null;
+
+            if ($requestId !== null && self::$cachedRequestId === $requestId && self::$cachedAuthUser !== null) {
+                return self::$cachedAuthUser ?: null;
+            }
+
+            $user = null;
+
+            if (function_exists('auth')) {
+                foreach (['api', null] as $guard) {
+                    try {
+                        $user = auth($guard)->user();
+                        if ($user !== null) {
+                            break;
+                        }
+                    } catch (Throwable) {
+                        // Ignore unconfigured guard
+                    }
+                }
+            }
+
+            if ($user === null && class_exists(JWTAuth::class) && app()->bound('request')) {
+                try {
+                    $request = app('request');
+                    if (method_exists($request, 'bearerToken') && $request->bearerToken()) {
+                        $user = JWTAuth::parseToken()->authenticate() ?: null;
+                    }
+                } catch (Throwable) {
+                    $user = null;
+                }
+            }
+
+            if ($requestId !== null) {
+                self::$cachedRequestId = $requestId;
+                self::$cachedAuthUser = $user ?: false;
+            }
+
+            return $user;
+        } finally {
+            self::$resolvingAuthUser = false;
+        }
+    }
+
+    public static function clearAuthenticatedUserCache(): void
+    {
+        self::$cachedAuthUser = null;
+        self::$cachedRequestId = null;
+    }
+
+    public static function isResolvingAuthUser(): bool
+    {
+        return self::$resolvingAuthUser;
+    }
+
+    public static function isScopingDisabled(): bool
+    {
+        return self::$scopingDisabled || self::$resolvingAuthUser;
+    }
+
+    public static function isSiteScopingDisabled(): bool
+    {
+        return self::$siteScopingDisabled || self::$scopingDisabled || self::$resolvingAuthUser;
+    }
+
+    /**
+     * Execute a callback with both tenant and site scoping temporarily disabled.
+     */
+    public static function withoutScoping(callable $callback): mixed
+    {
+        $previous = self::$scopingDisabled;
+        self::$scopingDisabled = true;
+
+        try {
+            return $callback();
+        } finally {
+            self::$scopingDisabled = $previous;
+        }
+    }
+
+    /**
+     * Execute a callback with site scoping temporarily disabled (keeping tenant scoping active).
+     */
+    public static function withoutSiteScoping(callable $callback): mixed
+    {
+        $previous = self::$siteScopingDisabled;
+        self::$siteScopingDisabled = true;
+
+        try {
+            return $callback();
+        } finally {
+            self::$siteScopingDisabled = $previous;
+        }
     }
 
     public static function getTenantSlug(): ?string
@@ -162,8 +333,17 @@ class TenantContext
     public static function reset(): void
     {
         self::$currentTenant = null;
+        self::$currentTenantId = null;
         self::$currentSiteId = null;
         self::$initialized = false;
+        self::$scopingDisabled = false;
+        self::$siteScopingDisabled = false;
+        self::$cachedAuthUser = null;
+        self::$cachedRequestId = null;
+
+        if (app()->bound('current.tenant')) {
+            app()->forgetInstance('current.tenant');
+        }
 
         if (self::$originalPrefix !== null) {
             Config::set('cache.prefix', self::$originalPrefix);

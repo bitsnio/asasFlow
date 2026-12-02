@@ -267,3 +267,92 @@ Unified responses integrate directly with AsasFlow's HTTP cache system:
 2. **Deterministic Pagination Cache Keys**: `CacheKeyGenerator` sorts query parameters (`?page=1&per_page=15` matches `?per_page=15&page=1`) and ignores marketing parameters (`utm_source`, `_ga`, etc.).
 3. **`ETag` & `304 Not Modified`**: Cached `JsonResponse` payloads include `ETag` and `X-AsasFlow-Cache: HIT|MISS` headers and automatically return `304 Not Modified` when `If-None-Match` matches.
 4. **Error Exclusion**: Responses with `success: false` or HTTP status `>= 400` are never cached.
+
+### 1. Why tenant_id Stays in $fillable Even When Removed from Users.json                                                                                               
+                                                                                                                                                                          
+  In AsasFlow, tenant_id and site_id are infrastructure columns, not ordinary form fields. They are controlled by                                                         
+  ~/Desktop/sourcecode/project_to_test_local_package/Modules/Core/config/menu.php and ~/Desktop/sourcecode/asasflow/config/asasflow/tenancy.php — not by whether they     
+  exist inside schema/*.json.                                                                                                                                             
+                                                                                                                                                                          
+  When you run php artisan asasflow:generate-from-schema Core:                                                                                                            
+                                                                                                                                                                          
+  1. **ModelGenerator::buildFillable()** checks:                                                                                                                          
+      • Is single-DB tenancy active? (config('asasflow.tenancy.database_strategy') === 'single')                                                                          
+      • Does the menu item allow tenancy? (($definition->config['tenancy'] ?? true) !== false)                                                                            
+      • Is the table not in exempt_tables?                                                                                                                                
+      • If yes, it automatically prepends 'tenant_id' (and 'site_id' unless 'site' => false or in site_exempt_tables) to $fillable before reading any properties from     
+      Users.json!                                                                                                                                                         
+  2. **MigrationGenerator::resolveAllColumns()** does the exact same check and automatically prepends tenant_id and site_id columns to the database migration.            
+  3. **RequestGenerator** only generates validation rules for fields inside Users.json.                                                                                   
+      • Because you removed tenant_id from Users.json, UsersRequest will no longer force the frontend to send tenant_id in the POST/PUT body — while Users.php still keeps
+      'tenant_id' and 'site_id' in $fillable!                                                                                                                             
+                                                                                                                                                                          
+  ──────                                                                                                                                                                  
+  ### 2. The 3 Levels of Resource Tenancy in config/menu.php                                                                                                              
+                                                                                                                                                                          
+  You control which columns a model gets in ~/Desktop/sourcecode/project_to_test_local_package/Modules/Core/config/menu.php (or globally in                               
+  ~/Desktop/sourcecode/asasflow/config/asasflow/tenancy.php):                                                                                                             
+                                                                                                                                                                          
+   Resource Type                        │ How to Configure in menu.php         │ Generated $fillable & DB Colu… │ Runtime Scope Applied  │ Example
+  ──────────────────────────────────────┼──────────────────────────────────────┼────────────────────────────────┼────────────────────────┼────────────────────────────────
+   1. Tenant + Site Scoped (Default)    │ 'model' => true (nothing extra       │ Both tenant_id and site_id     │ WHERE tenant_id = ?    │ users, customers, work-orders
+                                        │ needed)                              │                                │ AND site_id = ?        │
+   2. Tenant-Only (All Sites in Tenant) │ 'model' => true, 'site' => false (or │ Only tenant_id (no site_id)    │ WHERE tenant_id = ?    │ roles, sites, vendor-contracts
+                                        │ table in site_exempt_tables)         │                                │                        │
+   3. Global / Landlord (No Tenancy)    │ 'model' => true, 'tenancy' => false  │ Neither tenant_id nor site_id  │ Unscoped (Global)      │ permissions, tenants
+                                        │ (or table in exempt_tables)          │                                │                        │
+  ──────                                                                                                                                                                  
+  ### 3. How Runtime Scoping Works (BelongsToTenant + TenantContext)                                                                                                      
+                                                                                                                                                                          
+  Every generated model includes use SoftDeletes, BelongsToTenant; (from ~/Desktop/sourcecode/asasflow/src/Generators/Stubs/Model.stub:11). When your app runs:           
+                                                                                                                                                                          
+  #### A. How the Active tenant_id and site_id Are Resolved                                                                                                               
+                                                                                                                                                                          
+  TenantContext::getTenantId() and TenantContext::getSiteId() resolve in this order:                                                                                      
+                                                                                                                                                                          
+  1. Any explicit context set via TenantContext::setTenant(...) / TenantContext::setSiteId(...).                                                                          
+  2. Automatic fallback to the logged-in JWT user: $user->tenant_id and $user->site_id (via TenantContext::resolveAuthenticatedUser()).                                   
+                                                                                                                                                                          
+  #### B. What Happens When Creating a Record (POST)                                                                                                                      
+                                                                                                                                                                          
+  In BelongsToTenant::bootBelongsToTenant() (static::creating):                                                                                                           
+                                                                                                                                                                          
+  • tenant_id: Since your frontend no longer sends tenant_id (because you removed it from Users.json), $model->tenant_id is null when Users::create($request->validated())
+  runs. BelongsToTenant sees 'tenant_id' is in $fillable and automatically fills $model->tenant_id with the logged-in user's tenant_id.                                   
+  • site_id:                                                                                                                                                              
+      • If the frontend form does send site_id (like the dropdown in your Users.json), $model->site_id already has the selected value, so BelongsToTenant keeps the value 
+      chosen on the form.                                                                                                                                                 
+      • If a form does not send site_id, BelongsToTenant automatically fills $model->site_id with the logged-in user's site_id.                                           
+                                                                                                                                                                          
+                                                                                                                                                                          
+  #### C. What Happens When Querying Records (GET / PUT / DELETE)                                                                                                         
+                                                                                                                                                                          
+  In BelongsToTenant::bootBelongsToTenant() (Global Scope 'asasflow_tenant'):                                                                                             
+                                                                                                                                                                          
+  • If 'tenant_id' is in $model->getFillable(), it automatically adds:                                                                                                    
+  WHERE <table>.tenant_id = <current_tenant_id>                                                                                                                           
+  • If 'site_id' is in $model->getFillable() (and the table is not in site_exempt_tables), and the logged-in user has a site_id, it automatically adds:                   
+  WHERE <table>.site_id = <current_site_id>                                                                                                                               
+  ──────                                                                                                                                                                  
+  ### 4. How to Bypass or Override the Scope in Code When Needed                                                                                                          
+                                                                                                                                                                          
+  Whenever a controller or service needs to query outside the default scope, you can use these built-in methods on any model:                                             
+                                                                                                                                                                          
+    // 1. Query across ALL sites of the current tenant (keeps tenant_id, ignores site_id):                                                                                
+    Users::withoutSiteScope()->get();                                                                                                                                     
+    // or alias:                                                                                                                                                          
+    Users::tenantScopeOnly()->get();                                                                                                                                      
+                                                                                                                                                                          
+    // 2. Query across ALL tenants and ALL sites (super-admin / system lookup):                                                                                           
+    Users::withoutTenantScopes()->get();                                                                                                                                  
+                                                                                                                                                                          
+    // 3. Query for a specific site within the current tenant:                                                                                                            
+    Users::forSite($siteId)->get();                                                                                                                                       
+                                                                                                                                                                          
+    // 4. Query for a specific tenant:                                                                                                                                    
+    Users::forTenant($tenantId)->get();                                                                                                                                   
+                                                                                                                                                                          
+    // 5. Disable scoping for an entire block of code (e.g. in a Seeder or Job):                                                                                          
+    TenantContext::withoutScoping(function () {                                                                                                                           
+        // All model queries inside here run without tenant_id or site_id filters                                                                                         
+    });          

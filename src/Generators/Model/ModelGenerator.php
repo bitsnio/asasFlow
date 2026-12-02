@@ -132,6 +132,8 @@ class ModelGenerator implements SchemaArtifactGeneratorInterface
                 );
             }
 
+            $this->ensureBelongsToTenantTrait($path);
+
             return [
                 'action' => 'updated',
                 'path' => $path,
@@ -210,6 +212,36 @@ class ModelGenerator implements SchemaArtifactGeneratorInterface
         return $content;
     }
 
+    protected function ensureBelongsToTenantTrait(string $path): void
+    {
+        $doc = $this->files->read($path);
+        $traitFqcn = 'Bitsnio\\AsasFlow\\Features\\Tenancy\\Traits\\BelongsToTenant';
+
+        if (str_contains($doc, 'BelongsToTenant')) {
+            return;
+        }
+
+        if (!str_contains($doc, "use {$traitFqcn};")) {
+            $doc = (string) preg_replace(
+                '/^(namespace\s+[^;]+;\R+)/m',
+                "$1use {$traitFqcn};\n",
+                $doc,
+                1,
+            );
+        }
+
+        if (preg_match('/^\s*use\s+SoftDeletes\b/m', $doc)) {
+            $doc = (string) preg_replace(
+                '/^(\s*use\s+SoftDeletes)\b/m',
+                '$1, BelongsToTenant',
+                $doc,
+                1,
+            );
+        }
+
+        $this->files->writeFile($path, $doc, true);
+    }
+
     /**
      * @param  array<int, string>  $extraFields
      */
@@ -241,6 +273,13 @@ class ModelGenerator implements SchemaArtifactGeneratorInterface
             }
 
             $fields = array_values(array_unique([...$prepend, ...$fields]));
+        }
+
+        $codeRule = app(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class)
+            ->resolveConfiguredRuleForTable($table, $definition->module);
+
+        if ($codeRule !== null && !in_array($codeRule['column'], $fields, true)) {
+            $fields[] = $codeRule['column'];
         }
 
         $lines = [];

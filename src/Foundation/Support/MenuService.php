@@ -150,11 +150,17 @@ class MenuService
             return null;
         }
 
+        $defaultIcon = $definition->isGroup() ? 'folder-outline' : 'file-text-outline';
+        $rawIcon = $definition->config['icon'] ?? null;
+        $icon = is_string($rawIcon) && trim($rawIcon) !== ''
+            ? trim($rawIcon)
+            : $defaultIcon;
+
         $item = [
             'name' => $definition->name,
             'title' => $definition->title,
             'type' => $definition->type,
-            'icon' => $definition->config['icon'] ?? null,
+            'icon' => $icon,
             'order' => $definition->config['order'] ?? 999,
             'home' => (bool) ($definition->config['home'] ?? false),
             'expanded' => (bool) ($definition->config['expanded'] ?? false),
@@ -204,20 +210,28 @@ class MenuService
                     continue;
                 }
 
-                $permissionKey = $definition->customActionPermissionKey($actionName);
+                $actionNameStr = (string) $actionName;
+                $permissionKey = $definition->customActionPermissionKey($actionNameStr);
                 if ($filterByUserPermissions && !$this->userCan($user, $permissionKey)) {
                     continue;
                 }
 
+                $actionSchemaMeta = $this->resolveActionSchemaMetadata($definition, $actionNameStr);
+
                 $actions[] = [
-                    'name' => $actionName,
-                    'title' => $actionConfig['title'] ?? $definition->customActionPermissionLabel($actionName),
-                    'method' => $definition->customActionMethod($actionName),
-                    'link' => $definition->customActionRoutePath($actionName),
+                    'name' => $actionNameStr,
+                    'title' => $actionConfig['title'] ?? $definition->customActionPermissionLabel($actionNameStr),
+                    'method' => $definition->customActionMethod($actionNameStr),
+                    'link' => $definition->customActionRoutePath($actionNameStr),
                     'permission' => $permissionKey,
-                    'icon' => $actionConfig['icon'] ?? null,
+                    'icon' => $definition->customActionIcon($actionNameStr),
                     'order' => $actionConfig['order'] ?? 999,
                     'hidden' => $actionHidden,
+                    'scope' => $definition->customActionScope($actionNameStr),
+                    'confirm' => $definition->customActionConfirm($actionNameStr),
+                    'schema' => $actionSchemaMeta['schema'],
+                    'schema_updated_at' => $actionSchemaMeta['schema_updated_at'],
+                    'presentation' => $definition->customActionPresentation($actionNameStr),
                 ];
             }
 
@@ -456,15 +470,27 @@ class MenuService
             throw new InvalidArgumentException('Menu link is required to resolve schema.');
         }
 
-        $definition = $this->findDefinitionByLink(
+        $target = $this->findTargetByLink(
             $this->getDefinitions(),
             $normalized
         );
 
+        $definition = $target['definition'] ?? null;
+        $actionName = $target['action'] ?? null;
+        $schemaPath = null;
+
         if ($definition !== null) {
             $module = $this->repository->find($definition->module);
-            $schemaName = $definition->schemaName();
             $modelName = $definition->modelClass();
+
+            if ($module) {
+                if ($actionName !== null) {
+                    $schemaPath = $this->resolveActionSchemaFilePath($module, $definition, $actionName);
+                } else {
+                    $schemaName = $definition->schemaName();
+                    $schemaPath = $module->getPath() . '/schema/' . $schemaName . '.json';
+                }
+            }
         } else {
             $segments = array_values(array_filter(explode('/', $normalized)));
 
@@ -473,16 +499,38 @@ class MenuService
             }
 
             $module = $this->repository->find($segments[0]);
-            $schemaName = Str::studly((string) end($segments));
+            $lastSegment = (string) end($segments);
+            $schemaName = Str::studly($lastSegment);
             $modelName = $schemaName;
+
+            if ($module) {
+                $baseSchemaDir = $module->getPath() . '/schema/';
+
+                if (str_contains($lastSegment, '.') && is_file($baseSchemaDir . $lastSegment . '.json')) {
+                    $schemaPath = $baseSchemaDir . $lastSegment . '.json';
+                    $dotParts = explode('.', $lastSegment);
+                    $modelName = Str::studly((string) $dotParts[0]);
+                } elseif (count($segments) >= 3) {
+                    $resourceSeg = Str::kebab((string) $segments[count($segments) - 2]);
+                    $actionSeg = Str::kebab($lastSegment);
+                    $candidateActionPath = $baseSchemaDir . $resourceSeg . '.' . $actionSeg . '.json';
+
+                    if (is_file($candidateActionPath)) {
+                        $schemaPath = $candidateActionPath;
+                        $modelName = Str::studly($resourceSeg);
+                    }
+                }
+
+                $schemaPath ??= $baseSchemaDir . $schemaName . '.json';
+            }
         }
 
-        if (!$module) {
+        if (!$module || $schemaPath === null) {
             throw new InvalidArgumentException("Module not found for menu link [{$link}].");
         }
 
-        $schemaPath = $module->getPath() . '/schema/' . $schemaName . '.json';
         $schemaDef = SchemaDefinition::fromFile($schemaPath);
+        $this->validateSchemaStructure($schemaDef, $schemaPath);
         $modelData = $schemaDef->modelDefaults();
 
         $id = $this->normalizeSchemaRecordId($id);
@@ -519,12 +567,17 @@ class MenuService
                 $record = $query->findOrFail($id);
             }
 
-            $recordData = $record->toArray();
+            $schemaPropertyKeys = array_keys($schemaDef->properties());
+            $recordData = $this->extractAndValidateRecordData(
+                $record,
+                $schemaDef,
+                $schemaPath
+            );
 
             $modelData = $this->populateModelFromRecord(
                 $modelData,
                 $recordData,
-                array_keys($schemaDef->properties())
+                $schemaPropertyKeys
             );
         }
 
@@ -565,6 +618,79 @@ class MenuService
             'schema' => $definition->schemaName,
             'schema_updated_at' => null,
         ];
+    }
+
+    /**
+     * Resolve schema link and last modification timestamp for a custom action on a resource.
+     *
+     * When the action has a schema configured or present on disk, 'schema' returns the
+     * action route link (e.g. "core/access/users/suspend") so the frontend can fetch it
+     * via GET /schema?link=core/access/users/suspend; otherwise 'schema' is null.
+     *
+     * @return array{schema: ?string, schema_updated_at: ?int}
+     */
+    protected function resolveActionSchemaMetadata(
+        MenuDefinition $definition,
+        string $actionName
+    ): array {
+        $module = $this->repository->find($definition->module);
+        $hasConfiguredSchema = $definition->customActionHasSchema($actionName);
+
+        if (!$module) {
+            return [
+                'schema' => $hasConfiguredSchema ? $definition->customActionRoutePath($actionName) : null,
+                'schema_updated_at' => null,
+            ];
+        }
+
+        $schemaPath = $this->resolveActionSchemaFilePath($module, $definition, $actionName);
+        $timestamp = $this->getFileTimestamp($schemaPath);
+
+        if ($timestamp !== null || $hasConfiguredSchema) {
+            return [
+                'schema' => $definition->customActionRoutePath($actionName),
+                'schema_updated_at' => $timestamp,
+            ];
+        }
+
+        return [
+            'schema' => null,
+            'schema_updated_at' => null,
+        ];
+    }
+
+    /**
+     * Resolve the on-disk JSON file path for a resource's custom action schema.
+     */
+    protected function resolveActionSchemaFilePath(
+        $module,
+        MenuDefinition $definition,
+        string $actionName
+    ): string {
+        $schemaDir = $module->getPath() . '/schema/';
+        $primaryName = $definition->customActionSchemaName($actionName);
+        $primaryPath = $schemaDir . $primaryName . '.json';
+
+        if (is_file($primaryPath)) {
+            return $primaryPath;
+        }
+
+        $fallbacks = [
+            $definition->name . '.' . $actionName,
+            Str::kebab($definition->name) . '.' . $actionName,
+            $definition->schemaName() . '.' . $actionName,
+            $definition->schemaName() . '.' . Str::kebab($actionName),
+            $definition->schemaName() . '.' . Str::studly($actionName),
+        ];
+
+        foreach ($fallbacks as $candidate) {
+            $candidatePath = $schemaDir . $candidate . '.json';
+            if (is_file($candidatePath)) {
+                return $candidatePath;
+            }
+        }
+
+        return $primaryPath;
     }
 
     /**
@@ -665,6 +791,127 @@ class MenuService
         return $coreMap[$modelName] ?? null;
     }
 
+    /**
+     * Validate that a schema file's 'schema.properties' and 'model' sections are in sync.
+     */
+    protected function validateSchemaStructure(
+        SchemaDefinition $schemaDef,
+        string $schemaPath
+    ): void {
+        $original = $schemaDef->originalDocument();
+
+        // Only enforce 'model' parity when the file uses the AsasFlow { "schema": ..., "model": ... } wrapper
+        if (!array_key_exists('schema', $original) && !array_key_exists('model', $original)) {
+            return;
+        }
+
+        $schemaFile = basename($schemaPath);
+        $propertyKeys = array_keys($schemaDef->properties());
+
+        if ($propertyKeys === []) {
+            return;
+        }
+
+        if (!array_key_exists('model', $original) || !is_array($original['model'])) {
+            throw new InvalidArgumentException(
+                "Invalid schema [{$schemaFile}]: 'model' section is missing or not an object."
+            );
+        }
+
+        $modelKeys = array_keys($schemaDef->modelDefaults());
+        $missingInModel = array_values(array_diff($propertyKeys, $modelKeys));
+        $extraInModel = array_values(array_diff($modelKeys, $propertyKeys));
+
+        $errors = [];
+
+        if ($missingInModel !== []) {
+            $errors[] = "properties [" . implode(', ', $missingInModel) . "] are missing from the 'model' section";
+        }
+
+        if ($extraInModel !== []) {
+            $errors[] = "'model' contains keys [" . implode(', ', $extraInModel) . "] not defined in 'schema.properties'";
+        }
+
+        if ($errors !== []) {
+            throw new InvalidArgumentException(
+                "Schema mismatch in [{$schemaFile}]: " . implode('; ', $errors) . '.'
+            );
+        }
+    }
+
+    /**
+     * Validate that all non-virtual schema properties exist on the target Eloquent model
+     * (as attributes, fillable columns, or relations) and return the record data array.
+     *
+     * @param  \Illuminate\Database\Eloquent\Model  $record
+     * @return array<string, mixed>
+     */
+    protected function extractAndValidateRecordData(
+        $record,
+        SchemaDefinition $schemaDef,
+        string $schemaPath
+    ): array {
+        $schemaFile = basename($schemaPath);
+        $attributes = array_keys($record->getAttributes());
+        $fillable = $record->getFillable();
+        $knownColumns = array_values(array_unique(array_merge($attributes, $fillable)));
+
+        $unknownKeys = [];
+
+        foreach ($schemaDef->properties() as $key => $property) {
+            $key = (string) $key;
+            $propertyConfig = is_array($property) ? $property : [];
+
+            if ($schemaDef->isVirtualProperty($propertyConfig)) {
+                continue;
+            }
+
+            $isColumn = in_array($key, $knownColumns, true);
+            $isRelation = method_exists($record, $key);
+
+            if (!$isColumn && !$isRelation) {
+                $unknownKeys[] = $key;
+                continue;
+            }
+
+            if ($isRelation && !$isColumn && !$record->relationLoaded($key)) {
+                try {
+                    $rel = $record->{$key}();
+                    if ($rel instanceof \Illuminate\Database\Eloquent\Relations\Relation) {
+                        $record->load($key);
+                    }
+                } catch (\Throwable) {
+                    // Not an Eloquent relation method
+                }
+            }
+        }
+
+        if ($unknownKeys !== []) {
+            throw new InvalidArgumentException(
+                "Schema mismatch in [{$schemaFile}]: property ["
+                . implode(', ', $unknownKeys)
+                . '] does not exist on model ['
+                . $record::class
+                . ']. Available model attributes: ['
+                . implode(', ', $knownColumns)
+                . '].'
+            );
+        }
+
+        $data = $record->toArray();
+
+        if ($record instanceof \Bitsnio\AsasFlow\Foundation\Models\Role && $record->relationLoaded('permissions')) {
+            $data['permissions'] = $record->getFormattedPermissions(true);
+        } elseif ($record instanceof \Spatie\Permission\Contracts\Role && $record->relationLoaded('permissions')) {
+            $data['permissions'] = $record->permissions->map(fn ($permission): array => [
+                'label' => (string) ($permission->description ?: $permission->name),
+                'value' => (string) $permission->name,
+            ])->values()->all();
+        }
+
+        return $data;
+    }
+
     protected function populateModelFromRecord(
         array $modelTemplate,
         array $recordData,
@@ -702,25 +949,47 @@ class MenuService
         return $filledModel;
     }
 
-    protected function findDefinitionByLink(
+    /**
+     * Find a matching MenuDefinition (and optional custom action name) by menu/action link.
+     *
+     * @return ?array{definition: MenuDefinition, action: ?string}
+     */
+    protected function findTargetByLink(
         array $definitions,
         string $normalizedLink
-    ): ?MenuDefinition {
+    ): ?array {
         foreach ($definitions as $definition) {
             if (!$definition->isGroup() && $definition->routePath() === $normalizedLink) {
-                return $definition;
+                return [
+                    'definition' => $definition,
+                    'action' => null,
+                ];
             }
 
             if ($definition->isResource()) {
                 foreach (array_keys($definition->customActions()) as $actionName) {
-                    if ($definition->customActionRoutePath($actionName) === $normalizedLink) {
-                        return $definition;
+                    $actionNameStr = (string) $actionName;
+                    $actionRoute = $definition->customActionRoutePath($actionNameStr);
+                    $actionSchemaName = $definition->customActionSchemaName($actionNameStr);
+                    $modulePrefixedSchema = strtolower($definition->module) . '/' . $actionSchemaName;
+                    $dotRoute = $definition->routePath() . '.' . Str::kebab($actionNameStr);
+
+                    if (
+                        $normalizedLink === $actionRoute
+                        || $normalizedLink === $actionSchemaName
+                        || $normalizedLink === $modulePrefixedSchema
+                        || $normalizedLink === $dotRoute
+                    ) {
+                        return [
+                            'definition' => $definition,
+                            'action' => $actionNameStr,
+                        ];
                     }
                 }
             }
 
             if (!empty($definition->children)) {
-                $found = $this->findDefinitionByLink($definition->children, $normalizedLink);
+                $found = $this->findTargetByLink($definition->children, $normalizedLink);
                 if ($found !== null) {
                     return $found;
                 }
@@ -728,6 +997,15 @@ class MenuService
         }
 
         return null;
+    }
+
+    protected function findDefinitionByLink(
+        array $definitions,
+        string $normalizedLink
+    ): ?MenuDefinition {
+        $target = $this->findTargetByLink($definitions, $normalizedLink);
+
+        return $target['definition'] ?? null;
     }
 
     protected function normalizeLink(string $link): string

@@ -8,10 +8,28 @@ use RuntimeException;
 
 class SchemaDefinition
 {
+    public const MODE_CREATE = 'create';
+    public const MODE_EDIT = 'edit';
+
+    protected const SUPPORTED_MODES = [
+        self::MODE_CREATE,
+        self::MODE_EDIT,
+    ];
+
+    protected const OPERATION_PROPERTY_FLAGS = [
+        'hideOnEdit',
+        'hideOnCreate',
+        'readOnlyOnEdit',
+        'readonlyOnEdit',
+        'readOnlyOnCreate',
+        'readonlyOnCreate',
+    ];
+
     protected array $document;
     protected array $schema;
     protected array $modelDefaults = [];
     protected array $generatorConfig = [];
+    protected array $operations = [];
 
     public function __construct(array $document)
     {
@@ -29,6 +47,11 @@ class SchemaDefinition
         $this->generatorConfig = is_array($document['generator'] ?? null)
             ? $document['generator']
             : [];
+
+        $this->operations = is_array($document['operations'] ?? null)
+            ? $document['operations']
+            : [];
+
         $this->schema = $this->expandSchema($this->schema);
     }
 
@@ -100,6 +123,10 @@ class SchemaDefinition
     /**
      * Return Laravel rules keyed by dot-notation paths.
      *
+     * When $mode ('create' or 'edit') is supplied, fields configured as excluded
+     * or readonly for that mode are omitted so FormRequest::validated() never
+     * accepts or overwrites them.
+     *
      * Example:
      * [
      *     'name' => ['required', 'string'],
@@ -108,15 +135,24 @@ class SchemaDefinition
      *     'contacts.*.email' => ['required', 'email'],
      * ]
      */
-    public function validationRules(): array
+    public function validationRules(?string $mode = null): array
     {
         $rules = [];
+        $normalizedMode = $mode !== null ? $this->normalizeMode($mode) : null;
+        $omittedFields = $normalizedMode !== null
+            ? array_values(array_unique(array_merge(
+                $this->excludedFields($normalizedMode),
+                $this->readonlyFields($normalizedMode),
+            )))
+            : [];
 
         $this->buildObjectRules(
             $this->schema,
             '',
             $rules,
-            []
+            [],
+            $normalizedMode,
+            $omittedFields
         );
 
         return $rules;
@@ -322,7 +358,9 @@ class SchemaDefinition
         array $schema,
         string $path,
         array &$rules,
-        array $ancestors
+        array $ancestors,
+        ?string $mode = null,
+        array $omittedFields = []
     ): void {
         $properties = $schema['properties'] ?? [];
 
@@ -342,6 +380,10 @@ class SchemaDefinition
             $field = $path === ''
                 ? (string) $name
                 : $path . '.' . $name;
+
+            if ($mode !== null && $this->matchesOperationField($field, $omittedFields)) {
+                continue;
+            }
 
             $isRequired = ($property['readOnly'] ?? false) === true
                 ? false
@@ -364,7 +406,9 @@ class SchemaDefinition
                     $property,
                     $field,
                     $rules,
-                    [...$ancestors, $field]
+                    [...$ancestors, $field],
+                    $mode,
+                    $omittedFields
                 );
             }
 
@@ -386,7 +430,9 @@ class SchemaDefinition
                         $items,
                         $itemPath,
                         $rules,
-                        [...$ancestors, $field, $itemPath]
+                        [...$ancestors, $field, $itemPath],
+                        $mode,
+                        $omittedFields
                     );
                 }
             }
@@ -796,5 +842,452 @@ class SchemaDefinition
         }
 
         return true;
+    }
+
+    /**
+     * Return raw top-level operation configuration (`operations` block).
+     */
+    public function operations(): array
+    {
+        return $this->operations;
+    }
+
+    /**
+     * Return all field paths excluded for the given operation mode ('create' or 'edit').
+     * Combines top-level `operations.{mode}.exclude` and per-property `hideOnEdit` / `hideOnCreate` flags.
+     *
+     * @return array<int, string>
+     */
+    public function excludedFields(string $mode): array
+    {
+        $normalized = $this->normalizeMode($mode);
+        $configured = $this->configuredOperationFields($normalized, ['exclude']);
+        $flagged = $this->collectFlaggedFields($this->schema, '', $normalized, 'exclude');
+
+        return array_values(array_unique(array_merge($configured, $flagged)));
+    }
+
+    /**
+     * Return all field paths marked readonly for the given operation mode ('create' or 'edit').
+     * Combines top-level `operations.{mode}.readonly` and per-property `readOnlyOnEdit` / `readOnlyOnCreate` flags.
+     *
+     * @return array<int, string>
+     */
+    public function readonlyFields(string $mode): array
+    {
+        $normalized = $this->normalizeMode($mode);
+        $configured = $this->configuredOperationFields($normalized, ['readonly', 'readOnly']);
+        $flagged = $this->collectFlaggedFields($this->schema, '', $normalized, 'readonly');
+
+        return array_values(array_unique(array_merge($configured, $flagged)));
+    }
+
+    /**
+     * Check whether this schema declares any create/edit field restrictions.
+     */
+    public function hasModeRestrictions(): bool
+    {
+        return $this->excludedFields(self::MODE_CREATE) !== []
+            || $this->excludedFields(self::MODE_EDIT) !== []
+            || $this->readonlyFields(self::MODE_CREATE) !== []
+            || $this->readonlyFields(self::MODE_EDIT) !== [];
+    }
+
+    /**
+     * Validate that all field paths declared in top-level `operations` exist in `schema.properties`.
+     *
+     * @return array<int, string> List of invalid references formatted as "{mode}.{rule}: {field}"
+     */
+    public function unknownOperationFields(): array
+    {
+        $unknown = [];
+
+        foreach ($this->operations as $modeKey => $modeConfig) {
+            $mode = strtolower(trim((string) $modeKey));
+
+            if (!in_array($mode, self::SUPPORTED_MODES, true)) {
+                $unknown[] = "unsupported operation mode [{$modeKey}]";
+                continue;
+            }
+
+            if (!is_array($modeConfig)) {
+                continue;
+            }
+
+            foreach (['exclude', 'readonly', 'readOnly'] as $ruleKey) {
+                $fields = $modeConfig[$ruleKey] ?? null;
+
+                if (!is_array($fields)) {
+                    continue;
+                }
+
+                $normalizedRule = strtolower($ruleKey);
+
+                foreach ($fields as $field) {
+                    if (!is_string($field) || trim($field) === '') {
+                        continue;
+                    }
+
+                    $field = trim($field);
+
+                    if (!$this->schemaPathExists($this->schema, $field)) {
+                        $unknown[] = "{$mode}.{$normalizedRule}: {$field}";
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($unknown));
+    }
+
+    /**
+     * Project the schema and model for a specific operation mode ('create' or 'edit').
+     *
+     * - Excluded fields are removed from `schema.properties`, `schema.required`, and `model`.
+     * - Readonly fields remain visible with `"readOnly": true` and are removed from `schema.required`.
+     * - Internal AsasFlow operation flags are stripped from projected schema properties.
+     *
+     * @return array{schema: array, model: array}
+     */
+    public function projectForMode(string $mode, ?array $modelData = null): array
+    {
+        $normalized = $this->normalizeMode($mode);
+        $excluded = $this->excludedFields($normalized);
+        $readonly = $this->readonlyFields($normalized);
+        $model = $modelData ?? $this->modelDefaults;
+
+        return [
+            'schema' => $this->projectSchemaNode($this->schema, '', $normalized, $excluded, $readonly),
+            'model' => $this->projectModelNode($model, '', $this->schema, $normalized, $excluded),
+        ];
+    }
+
+    protected function normalizeMode(string $mode): string
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (!in_array($normalized, self::SUPPORTED_MODES, true)) {
+            throw new InvalidArgumentException(
+                "Invalid schema mode [{$mode}]. Supported modes are: " . implode(', ', self::SUPPORTED_MODES) . '.'
+            );
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param  array<int, string>  $ruleKeys
+     * @return array<int, string>
+     */
+    protected function configuredOperationFields(string $mode, array $ruleKeys): array
+    {
+        $modeConfig = $this->operations[$mode] ?? null;
+
+        if (!is_array($modeConfig)) {
+            return [];
+        }
+
+        $fields = [];
+
+        foreach ($ruleKeys as $ruleKey) {
+            if (!is_array($modeConfig[$ruleKey] ?? null)) {
+                continue;
+            }
+
+            foreach ($modeConfig[$ruleKey] as $field) {
+                if (is_string($field) && trim($field) !== '') {
+                    $fields[] = trim($field);
+                }
+            }
+        }
+
+        return array_values(array_unique($fields));
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function collectFlaggedFields(
+        array $schemaNode,
+        string $path,
+        string $mode,
+        string $kind
+    ): array {
+        $properties = $schemaNode['properties'] ?? null;
+
+        if (!is_array($properties)) {
+            return [];
+        }
+
+        $collected = [];
+
+        foreach ($properties as $name => $property) {
+            if (!is_array($property)) {
+                continue;
+            }
+
+            $fieldPath = $path === '' ? (string) $name : $path . '.' . $name;
+
+            $flagged = $kind === 'exclude'
+                ? $this->isPropertyExcludedInMode($property, $mode)
+                : $this->isPropertyReadonlyInMode($property, $mode);
+
+            if ($flagged) {
+                $collected[] = $fieldPath;
+            }
+
+            if (is_array($property['properties'] ?? null)) {
+                $collected = array_merge(
+                    $collected,
+                    $this->collectFlaggedFields($property, $fieldPath, $mode, $kind)
+                );
+            }
+
+            if (is_array($property['items'] ?? null) && is_array($property['items']['properties'] ?? null)) {
+                $collected = array_merge(
+                    $collected,
+                    $this->collectFlaggedFields($property['items'], $fieldPath, $mode, $kind)
+                );
+            }
+        }
+
+        return $collected;
+    }
+
+    protected function isPropertyExcludedInMode(array $property, string $mode): bool
+    {
+        return match ($mode) {
+            self::MODE_EDIT => ($property['hideOnEdit'] ?? false) === true,
+            self::MODE_CREATE => ($property['hideOnCreate'] ?? false) === true,
+            default => false,
+        };
+    }
+
+    protected function isPropertyReadonlyInMode(array $property, string $mode): bool
+    {
+        return match ($mode) {
+            self::MODE_EDIT => ($property['readOnlyOnEdit'] ?? false) === true
+                || ($property['readonlyOnEdit'] ?? false) === true,
+            self::MODE_CREATE => ($property['readOnlyOnCreate'] ?? false) === true
+                || ($property['readonlyOnCreate'] ?? false) === true,
+            default => false,
+        };
+    }
+
+    /**
+     * Check if a field path matches an entry in an operation field list.
+     * Supports both `services.cost_price` and `services.*.cost_price`.
+     *
+     * @param  array<int, string>  $configuredFields
+     */
+    protected function matchesOperationField(string $fieldPath, array $configuredFields): bool
+    {
+        if ($configuredFields === []) {
+            return false;
+        }
+
+        $canonical = str_replace('.*.', '.', $fieldPath);
+
+        foreach ($configuredFields as $candidate) {
+            $candidateCanonical = str_replace('.*.', '.', $candidate);
+
+            if ($fieldPath === $candidate || $canonical === $candidateCanonical) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function schemaPathExists(array $schemaNode, string $fieldPath): bool
+    {
+        $segments = array_values(array_filter(
+            explode('.', str_replace('.*.', '.', $fieldPath)),
+            static fn (string $segment): bool => $segment !== '' && $segment !== '*'
+        ));
+
+        if ($segments === []) {
+            return false;
+        }
+
+        $current = $schemaNode;
+
+        foreach ($segments as $index => $segment) {
+            $properties = $current['properties'] ?? null;
+
+            if (!is_array($properties) || !array_key_exists($segment, $properties)) {
+                return false;
+            }
+
+            $next = $properties[$segment];
+
+            if ($index === count($segments) - 1) {
+                return true;
+            }
+
+            if (!is_array($next)) {
+                return false;
+            }
+
+            if (is_array($next['properties'] ?? null)) {
+                $current = $next;
+            } elseif (is_array($next['items'] ?? null) && is_array($next['items']['properties'] ?? null)) {
+                $current = $next['items'];
+            } else {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<int, string>  $excluded
+     * @param  array<int, string>  $readonly
+     */
+    protected function projectSchemaNode(
+        array $schemaNode,
+        string $path,
+        string $mode,
+        array $excluded,
+        array $readonly
+    ): array {
+        $projected = $schemaNode;
+
+        if (!is_array($schemaNode['properties'] ?? null)) {
+            return $projected;
+        }
+
+        $newProperties = [];
+        $removedFromRequired = [];
+
+        foreach ($schemaNode['properties'] as $name => $property) {
+            $nameStr = (string) $name;
+            $fieldPath = $path === '' ? $nameStr : $path . '.' . $nameStr;
+
+            if (!is_array($property)) {
+                if (!$this->matchesOperationField($fieldPath, $excluded)) {
+                    $newProperties[$nameStr] = $property;
+                } else {
+                    $removedFromRequired[] = $nameStr;
+                }
+                continue;
+            }
+
+            if ($this->matchesOperationField($fieldPath, $excluded) || $this->isPropertyExcludedInMode($property, $mode)) {
+                $removedFromRequired[] = $nameStr;
+                continue;
+            }
+
+            $isReadonly = $this->matchesOperationField($fieldPath, $readonly)
+                || $this->isPropertyReadonlyInMode($property, $mode);
+
+            $projectedProperty = $this->stripOperationFlags($property);
+
+            if ($isReadonly) {
+                $projectedProperty['readOnly'] = true;
+                $removedFromRequired[] = $nameStr;
+            }
+
+            if (is_array($projectedProperty['properties'] ?? null)) {
+                $projectedProperty = $this->projectSchemaNode(
+                    $projectedProperty,
+                    $fieldPath,
+                    $mode,
+                    $excluded,
+                    $readonly
+                );
+            }
+
+            if (is_array($projectedProperty['items'] ?? null) && is_array($projectedProperty['items']['properties'] ?? null)) {
+                $projectedProperty['items'] = $this->projectSchemaNode(
+                    $projectedProperty['items'],
+                    $fieldPath,
+                    $mode,
+                    $excluded,
+                    $readonly
+                );
+            }
+
+            $newProperties[$nameStr] = $projectedProperty;
+        }
+
+        $projected['properties'] = $newProperties;
+
+        if (is_array($projected['required'] ?? null) && $removedFromRequired !== []) {
+            $projected['required'] = array_values(array_filter(
+                $projected['required'],
+                static fn ($reqField): bool => !in_array((string) $reqField, $removedFromRequired, true)
+            ));
+        }
+
+        return $projected;
+    }
+
+    /**
+     * @param  array<int, string>  $excluded
+     */
+    protected function projectModelNode(
+        array $modelNode,
+        string $path,
+        array $schemaNode,
+        string $mode,
+        array $excluded
+    ): array {
+        $properties = is_array($schemaNode['properties'] ?? null)
+            ? $schemaNode['properties']
+            : [];
+
+        $projected = [];
+
+        foreach ($modelNode as $key => $value) {
+            $keyStr = (string) $key;
+            $fieldPath = $path === '' ? $keyStr : $path . '.' . $keyStr;
+            $property = is_array($properties[$keyStr] ?? null) ? $properties[$keyStr] : [];
+
+            if ($this->matchesOperationField($fieldPath, $excluded) || $this->isPropertyExcludedInMode($property, $mode)) {
+                continue;
+            }
+
+            if (is_array($value)) {
+                if (is_array($property['properties'] ?? null)) {
+                    $projected[$keyStr] = $this->projectModelNode(
+                        $value,
+                        $fieldPath,
+                        $property,
+                        $mode,
+                        $excluded
+                    );
+                    continue;
+                }
+
+                if (
+                    is_array($property['items'] ?? null)
+                    && is_array($property['items']['properties'] ?? null)
+                    && array_is_list($value)
+                ) {
+                    $projected[$keyStr] = array_map(
+                        fn ($item) => is_array($item)
+                            ? $this->projectModelNode($item, $fieldPath, $property['items'], $mode, $excluded)
+                            : $item,
+                        $value
+                    );
+                    continue;
+                }
+            }
+
+            $projected[$keyStr] = $value;
+        }
+
+        return $projected;
+    }
+
+    protected function stripOperationFlags(array $property): array
+    {
+        foreach (self::OPERATION_PROPERTY_FLAGS as $flag) {
+            unset($property[$flag]);
+        }
+
+        return $property;
     }
 }

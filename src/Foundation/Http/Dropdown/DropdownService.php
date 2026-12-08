@@ -7,6 +7,7 @@ namespace Bitsnio\AsasFlow\Foundation\Http\Dropdown;
 use Bitsnio\AsasFlow\Features\Settings\Services\ModuleSettingsDiscovery;
 use Bitsnio\AsasFlow\Features\Settings\Services\ModuleSettingsRegistry;
 use Bitsnio\AsasFlow\Features\Settings\Services\ModuleSettingsService;
+use Bitsnio\AsasFlow\Features\Tenancy\Services\EntityScopeRegistry;
 use Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext;
 use Bitsnio\AsasFlow\Foundation\Contracts\ModuleRepositoryInterface;
 use Bitsnio\AsasFlow\Foundation\Support\MenuService;
@@ -67,6 +68,22 @@ class DropdownService
                 search: $search,
                 limit: $limit,
                 groupBy: $groupBy,
+            );
+        }
+
+        if ($normalizedTable === 'entity_scopes') {
+            return $this->resolveEntityScopesDropdown($search, $limit);
+        }
+
+        if ($normalizedTable === 'entity_scope_records') {
+            return $this->resolveEntityScopeRecordsDropdown(
+                filters: $filters,
+                options: $options,
+                limit: $limit,
+                groupBy: $groupBy,
+                search: $search,
+                orderBy: $orderBy,
+                orderDir: $orderDir,
             );
         }
 
@@ -539,6 +556,15 @@ class DropdownService
         // Single-DB Multi-Tenancy scoping
         $this->applyTenantScope($query, $table, $resolvedTable, $tableColumns, $filters);
 
+        // Active Entity Scopes (e.g. customer_id, vendor_id, customer_location_id)
+        app(EntityScopeRegistry::class)->applyToQueryBuilder(
+            query: $query,
+            table: $resolvedTable,
+            alias: null,
+            includeTenancy: false,
+            tableColumns: $tableColumns,
+        );
+
         // Apply user filters
         $this->applyFilters($query, $tableColumns, $protectedColumns, $filters);
 
@@ -849,5 +875,94 @@ class DropdownService
         }
 
         return [$companyId, $siteId];
+    }
+
+    /**
+     * Resolve registered entity scope types (e.g. Customer, Vendor) for UI dropdowns.
+     *
+     * @return array{status: int, message: string, data: array<int, array{label: string, value: string}>, cache_tag: null, is_virtual: true}
+     */
+    protected function resolveEntityScopesDropdown(?string $search = null, ?int $limit = null): array
+    {
+        $scopes = app(EntityScopeRegistry::class)->all();
+
+        $collection = collect($scopes)
+            ->map(fn (array $scope): array => [
+                'label' => $scope['label'],
+                'value' => $scope['type'],
+            ])
+            ->values();
+
+        if ($search !== null && $search !== '') {
+            $needle = mb_strtolower($search);
+            $collection = $collection->filter(
+                fn (array $item): bool => str_contains(mb_strtolower($item['label']), $needle)
+                    || str_contains(mb_strtolower($item['value']), $needle)
+            );
+        }
+
+        if ($limit !== null && $limit > 0) {
+            $collection = $collection->take($this->resolveLimit($limit));
+        }
+
+        return [
+            'status' => 200,
+            'message' => 'Dropdown data retrieved successfully.',
+            'data' => $collection->values()->all(),
+            'cache_tag' => null,
+            'is_virtual' => true,
+        ];
+    }
+
+    /**
+     * Resolve records for a specific registered entity scope type (e.g. ?scope_type=customer).
+     *
+     * @param  array<string, mixed>  $filters
+     * @param  array<string, mixed>  $options
+     * @return array{status: int, message: string, data?: mixed, errors?: mixed, cache_tag?: ?string, is_virtual?: bool}
+     */
+    protected function resolveEntityScopeRecordsDropdown(
+        array $filters = [],
+        array $options = [],
+        ?int $limit = null,
+        ?string $groupBy = null,
+        ?string $search = null,
+        ?string $orderBy = null,
+        string $orderDir = 'asc',
+    ): array {
+        $rawType = $options['scope_type'] ?? $filters['scope_type'] ?? (app()->bound('request') ? request()->query('scope_type') : null);
+        unset($filters['scope_type']);
+
+        if (!is_string($rawType) || trim($rawType) === '') {
+            return [
+                'status' => 200,
+                'message' => 'Dropdown data retrieved successfully.',
+                'data' => [],
+                'cache_tag' => null,
+                'is_virtual' => true,
+            ];
+        }
+
+        $scope = app(EntityScopeRegistry::class)->get($rawType);
+        if ($scope === null) {
+            return [
+                'status' => 422,
+                'message' => "Entity scope [{$rawType}] is not registered.",
+                'cache_tag' => null,
+                'is_virtual' => true,
+            ];
+        }
+
+        return $this->resolveDatabaseDropdown(
+            table: $scope['table'],
+            label: $scope['label_column'],
+            value: 'id',
+            filters: $filters,
+            limit: $limit,
+            groupBy: $groupBy,
+            search: $search,
+            orderBy: $orderBy,
+            orderDir: $orderDir,
+        );
     }
 }

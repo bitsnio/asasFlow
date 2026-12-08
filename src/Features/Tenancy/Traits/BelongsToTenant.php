@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitsnio\AsasFlow\Features\Tenancy\Traits;
 
+use Bitsnio\AsasFlow\Features\Tenancy\Services\EntityScopeRegistry;
 use Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext;
 use Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService;
 use Illuminate\Database\Eloquent\Builder;
@@ -53,7 +54,50 @@ trait BelongsToTenant
             }
         });
 
-        // 2. Automatically set tenant_id, site_id, and created_by when creating a new record
+        // 1b. Automatically scope queries by active entity scopes (e.g. customer_id, vendor_id, customer_location_id)
+        static::addGlobalScope('asasflow_entity_scope', function (Builder $builder): void {
+            /** @var EntityScopeRegistry $registry */
+            $registry = app(EntityScopeRegistry::class);
+
+            if (!$registry->isEnabled() || TenantContext::isEntityScopingDisabled()) {
+                return;
+            }
+
+            $model = $builder->getModel();
+            $table = $model->getTable();
+            $fillable = $model->getFillable();
+
+            if (
+                $registry->isTableExempt($table)
+                || (property_exists($model, 'disableEntityScope') && $model->disableEntityScope)
+            ) {
+                return;
+            }
+
+            $activeScopes = TenantContext::getEntityScopes();
+            if ($activeScopes === []) {
+                return;
+            }
+
+            foreach ($activeScopes as $scopeType => $scopeIds) {
+                if ($scopeIds === []) {
+                    continue;
+                }
+
+                $scope = $registry->get((string) $scopeType);
+                if ($scope === null) {
+                    continue;
+                }
+
+                if ($table === $scope['table']) {
+                    $builder->whereIn("{$table}.{$model->getKeyName()}", $scopeIds);
+                } elseif (in_array($scope['column'], $fillable, true)) {
+                    $builder->whereIn("{$table}.{$scope['column']}", $scopeIds);
+                }
+            }
+        });
+
+        // 2. Automatically set tenant_id, site_id, entity scopes, and created_by when creating a new record
         static::creating(function (Model $model): void {
             if (config('asasflow.tenancy.database_strategy', 'single') !== 'single') {
                 return;
@@ -109,16 +153,65 @@ trait BelongsToTenant
                 }
             }
 
+            /** @var EntityScopeRegistry $registry */
+            $registry = app(EntityScopeRegistry::class);
+            if (
+                $registry->isEnabled()
+                && !TenantContext::isEntityScopingDisabled()
+                && !$registry->isTableExempt($table)
+                && !(property_exists($model, 'disableEntityScope') && $model->disableEntityScope)
+            ) {
+                $activeScopes = TenantContext::getEntityScopes();
+                if ($activeScopes !== []) {
+                    foreach ($activeScopes as $scopeType => $scopeIds) {
+                        $scope = $registry->get((string) $scopeType);
+                        if ($scope === null || !in_array($scope['column'], $fillable, true)) {
+                            continue;
+                        }
+
+                        $currentVal = $model->getAttribute($scope['column']);
+                        if (($currentVal === null || $currentVal === '') && count($scopeIds) === 1) {
+                            $model->setAttribute($scope['column'], $scopeIds[0]);
+                        }
+                    }
+
+                    $registry->assertForeignKeysAllowed($model->getAttributes(), $activeScopes);
+                }
+            }
+
             app(CodeGeneratorService::class)->applyToModel($model);
+        });
+
+        // 3. Guard against cross-entity foreign key tampering on updates
+        static::updating(function (Model $model): void {
+            /** @var EntityScopeRegistry $registry */
+            $registry = app(EntityScopeRegistry::class);
+            $table = $model->getTable();
+
+            if (
+                !$registry->isEnabled()
+                || TenantContext::isEntityScopingDisabled()
+                || $registry->isTableExempt($table)
+                || (property_exists($model, 'disableEntityScope') && $model->disableEntityScope)
+            ) {
+                return;
+            }
+
+            $activeScopes = TenantContext::getEntityScopes();
+            if ($activeScopes === []) {
+                return;
+            }
+
+            $registry->assertForeignKeysAllowed($model->getDirty(), $activeScopes);
         });
     }
 
     /**
-     * Remove both tenant_id and site_id global scopes from the query.
+     * Remove tenant_id, site_id, and entity global scopes from the query.
      */
     public function scopeWithoutTenantScopes(Builder $query): Builder
     {
-        return $query->withoutGlobalScope('asasflow_tenant');
+        return $query->withoutGlobalScopes(['asasflow_tenant', 'asasflow_entity_scope']);
     }
 
     /**
@@ -126,7 +219,15 @@ trait BelongsToTenant
      */
     public function scopeWithoutTenancy(Builder $query): Builder
     {
-        return $query->withoutGlobalScope('asasflow_tenant');
+        return $query->withoutGlobalScopes(['asasflow_tenant', 'asasflow_entity_scope']);
+    }
+
+    /**
+     * Remove entity scopes (customer_id, vendor_id, etc.) while preserving tenant_id scoping.
+     */
+    public function scopeWithoutEntityScopes(Builder $query): Builder
+    {
+        return $query->withoutGlobalScope('asasflow_entity_scope');
     }
 
     /**

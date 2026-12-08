@@ -322,6 +322,16 @@ class ControllerGenerator implements GeneratorInterface, SchemaArtifactGenerator
         foreach (array_keys($definition->customActions()) as $actionName) {
             $methodName = Str::camel($actionName);
             $map[$methodName] = $this->customActionMethod($actionName);
+
+            if ($definition->customActionHasResolver($actionName)) {
+                $resolverMethod = $definition->customActionResolverMethod($actionName);
+                $map[$resolverMethod] = $this->schemaResolverMethodStub($resolverMethod, $actionName);
+            }
+        }
+
+        if ($definition->hasSchemaResolver()) {
+            $resolverMethod = $definition->schemaResolverMethod();
+            $map[$resolverMethod] = $this->schemaResolverMethodStub($resolverMethod);
         }
 
         return $map;
@@ -348,6 +358,26 @@ class ControllerGenerator implements GeneratorInterface, SchemaArtifactGenerator
                 return \$this->notImplementedResponse(
                     '{$method} not implemented'
                 );
+            }
+        PHP;
+    }
+
+    protected function schemaResolverMethodStub(string $methodName, ?string $actionName = null): string
+    {
+        $description = $actionName !== null
+            ? "Resolve custom schema model data for the [{$actionName}] action."
+            : 'Resolve custom schema model data for this resource.';
+
+        return <<<PHP
+            /**
+             * {$description}
+             *
+             * @param  array<string, mixed>  \$context
+             * @return array<string, mixed>
+             */
+            public function {$methodName}(int|string|null \$id, array \$context = []): array
+            {
+                return [];
             }
         PHP;
     }

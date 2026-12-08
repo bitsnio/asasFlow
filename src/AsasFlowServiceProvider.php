@@ -59,6 +59,8 @@ class AsasFlowServiceProvider extends ServiceProvider
 
         $this->app->singleton(PaginationResolver::class);
         $this->app->singleton(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class);
+        $this->app->singleton(\Bitsnio\AsasFlow\Features\Tenancy\Services\EntityScopeRegistry::class);
+        $this->app->alias(\Bitsnio\AsasFlow\Features\Tenancy\Services\EntityScopeRegistry::class, 'asasflow.entity_scopes');
         $this->app->singleton(ApiResponseFactory::class);
         $this->app->alias(ApiResponseFactory::class, 'asasflow.response');
         $this->app->singleton(DropdownService::class);
@@ -89,6 +91,7 @@ class AsasFlowServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->registerResponseMacros();
+        $this->registerQueryScopeMacros();
 
         if ($this->app->resolved(ExceptionHandler::class)) {
             $this->app->make(ApiExceptionRenderer::class)->register(
@@ -235,6 +238,23 @@ class AsasFlowServiceProvider extends ServiceProvider
                 $errors,
                 $headers,
             );
+        });
+    }
+
+    protected function registerQueryScopeMacros(): void
+    {
+        if (\Illuminate\Database\Query\Builder::hasMacro('applyAsasFlowScopes')) {
+            return;
+        }
+
+        \Illuminate\Database\Query\Builder::macro('applyAsasFlowScopes', function (
+            ?string $table = null,
+            ?string $alias = null,
+            bool $includeTenancy = true,
+        ) {
+            /** @var \Illuminate\Database\Query\Builder $this */
+            return app(\Bitsnio\AsasFlow\Features\Tenancy\Services\EntityScopeRegistry::class)
+                ->applyToQueryBuilder($this, $table, $alias, $includeTenancy);
         });
     }
 }

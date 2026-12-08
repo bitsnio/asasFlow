@@ -24,6 +24,7 @@ return [
         'cache_locks',
         'sessions',
         'asasflow_cache_entries',
+        'asasflow_user_scopes',
     ],
     'protected_columns' => [
         'password',

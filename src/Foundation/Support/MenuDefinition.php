@@ -432,4 +432,99 @@ class MenuDefinition
 
         return Str::kebab($this->name) . '.' . Str::kebab($name);
     }
+
+    /**
+     * Determine whether this resource has a convention-driven custom schema resolver enabled (`'resolver' => true`).
+     */
+    public function hasSchemaResolver(): bool
+    {
+        return $this->parseResolverEnabled($this->config['resolver'] ?? null);
+    }
+
+    /**
+     * Return the modes ('create', 'edit') in which the resource-level custom schema resolver runs.
+     *
+     * @return array<int, string>
+     */
+    public function schemaResolverModes(): array
+    {
+        return $this->parseResolverModes($this->config['resolver'] ?? null);
+    }
+
+    /**
+     * Convention controller method name for a resource-level custom schema resolver.
+     */
+    public function schemaResolverMethod(): string
+    {
+        return 'resolveSchema';
+    }
+
+    /**
+     * Determine whether a custom action has a convention-driven schema resolver enabled (`'resolver' => true`).
+     */
+    public function customActionHasResolver(string $name): bool
+    {
+        $action = $this->customActions()[$name] ?? [];
+
+        return $this->parseResolverEnabled($action['resolver'] ?? null);
+    }
+
+    /**
+     * Return the modes ('create', 'edit') in which a custom action's schema resolver runs.
+     *
+     * @return array<int, string>
+     */
+    public function customActionResolverModes(string $name): array
+    {
+        $action = $this->customActions()[$name] ?? [];
+
+        return $this->parseResolverModes($action['resolver'] ?? null);
+    }
+
+    /**
+     * Convention controller method name derived strictly from the action name.
+     *
+     * Example:
+     * action "editRoles" => "resolveEditRolesSchema"
+     */
+    public function customActionResolverMethod(string $name): string
+    {
+        return 'resolve' . Str::studly($name) . 'Schema';
+    }
+
+    protected function parseResolverEnabled(mixed $config): bool
+    {
+        if (is_bool($config)) {
+            return $config;
+        }
+
+        if (is_array($config)) {
+            return ($config['enabled'] ?? true) !== false;
+        }
+
+        return false;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function parseResolverModes(mixed $config): array
+    {
+        if (is_array($config) && is_array($config['on'] ?? null)) {
+            $modes = [];
+
+            foreach ($config['on'] as $mode) {
+                $normalized = strtolower(trim((string) $mode));
+                if (in_array($normalized, [SchemaDefinition::MODE_CREATE, SchemaDefinition::MODE_EDIT], true)) {
+                    $modes[] = $normalized;
+                }
+            }
+
+            if ($modes !== []) {
+                return array_values(array_unique($modes));
+            }
+        }
+
+        return [SchemaDefinition::MODE_EDIT];
+    }
 }

@@ -209,12 +209,6 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
             return '        return [];';
         }
 
-        $rules = $schema->validationRules();
-
-        if ($rules === []) {
-            return '        return [];';
-        }
-
         $autoCodeColumn = null;
         if ($definition !== null) {
             $codeRule = app(\Bitsnio\AsasFlow\Foundation\Services\CodeGeneratorService::class)
@@ -227,6 +221,43 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
             $autoCodeColumn = $codeRule['column'] ?? null;
         }
 
+        if ($schema->hasModeRestrictions()) {
+            $createRules = $this->applyAutoCodeNullability(
+                $schema->validationRules(SchemaDefinition::MODE_CREATE),
+                $autoCodeColumn,
+            );
+            $editRules = $this->applyAutoCodeNullability(
+                $schema->validationRules(SchemaDefinition::MODE_EDIT),
+                $autoCodeColumn,
+            );
+
+            if ($createRules !== $editRules) {
+                return implode(PHP_EOL, [
+                    "        if (\$this->isMethod('PUT') || \$this->isMethod('PATCH')) {",
+                    $this->renderRulesReturn($editRules, '            '),
+                    '        }',
+                    '',
+                    $this->renderRulesReturn($createRules, '        '),
+                ]);
+            }
+
+            return $this->renderRulesReturn($createRules, '        ');
+        }
+
+        $rules = $this->applyAutoCodeNullability(
+            $schema->validationRules(),
+            $autoCodeColumn,
+        );
+
+        return $this->renderRulesReturn($rules, '        ');
+    }
+
+    /**
+     * @param  array<string, array<int, string>>  $rules
+     * @return array<string, array<int, string>>
+     */
+    protected function applyAutoCodeNullability(array $rules, ?string $autoCodeColumn): array
+    {
         if ($autoCodeColumn !== null && isset($rules[$autoCodeColumn]) && is_array($rules[$autoCodeColumn])) {
             $rules[$autoCodeColumn] = array_values(array_unique(array_map(
                 static fn ($r) => $r === 'required' ? 'nullable' : $r,
@@ -238,8 +269,21 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
             }
         }
 
+        return $rules;
+    }
+
+    /**
+     * @param  array<string, array<int, string>>  $rules
+     */
+    protected function renderRulesReturn(array $rules, string $indent = '        '): string
+    {
+        if ($rules === []) {
+            return $indent . 'return [];';
+        }
+
+        $itemIndent = $indent . '    ';
         $lines = [
-            '        return [',
+            $indent . 'return [',
         ];
 
         foreach ($rules as $field => $fieldRules) {
@@ -251,14 +295,14 @@ class RequestGenerator implements GeneratorInterface, SchemaArtifactGeneratorInt
                 ),
             );
 
-            $lines[] = '            '
+            $lines[] = $itemIndent
                 . var_export($field, true)
                 . ' => ['
                 . $exportedRules
                 . '],';
         }
 
-        $lines[] = '        ];';
+        $lines[] = $indent . '];';
 
         return implode(PHP_EOL, $lines);
     }

@@ -459,10 +459,12 @@ class MenuService
     /**
      * Resolve and load a module JSON schema file using a menu link (e.g. "core/access/users").
      * When $id is provided, fetches the record and populates the schema model with its data.
+     * When $mode ('create' or 'edit') is omitted, defaults to 'edit' if $id is provided and 'create' otherwise.
      */
     public function getSchemaByLink(
         string $link,
-        int|string|null $id = null
+        int|string|null $id = null,
+        ?string $mode = null
     ): array {
         $normalized = $this->normalizeLink($link);
 
@@ -529,13 +531,45 @@ class MenuService
             throw new InvalidArgumentException("Module not found for menu link [{$link}].");
         }
 
+        $id = $this->normalizeSchemaRecordId($id);
+        $resolvedMode = $this->resolveSchemaMode($mode, $id);
+
         $schemaDef = SchemaDefinition::fromFile($schemaPath);
         $this->validateSchemaStructure($schemaDef, $schemaPath);
         $modelData = $schemaDef->modelDefaults();
+        $schemaPropertyKeys = array_keys($schemaDef->properties());
 
-        $id = $this->normalizeSchemaRecordId($id);
+        $customResolver = $this->resolveConventionSchemaResolver($module, $definition, $actionName);
 
-        if ($id !== null) {
+        if ($customResolver !== null) {
+            if (in_array($resolvedMode, $customResolver['modes'], true)) {
+                $context = [
+                    'link' => $normalized,
+                    'id' => $id,
+                    'mode' => $resolvedMode,
+                    'action' => $actionName,
+                    'module' => $module,
+                    'definition' => $definition,
+                    'schema' => $schemaDef,
+                    'defaults' => $modelData,
+                    'request' => app()->bound('request') ? request() : null,
+                ];
+
+                $resolvedData = $this->invokeConventionSchemaResolver(
+                    $module->getName(),
+                    $customResolver['controller'],
+                    $customResolver['method'],
+                    $id,
+                    $context
+                );
+
+                $modelData = $this->populateModelFromRecord(
+                    $modelData,
+                    $resolvedData,
+                    $schemaPropertyKeys
+                );
+            }
+        } elseif ($id !== null) {
             $usePackageModel = !$schemaDef->shouldGenerate('models')
                 || ($definition !== null && !$definition->model);
 
@@ -567,11 +601,11 @@ class MenuService
                 $record = $query->findOrFail($id);
             }
 
-            $schemaPropertyKeys = array_keys($schemaDef->properties());
             $recordData = $this->extractAndValidateRecordData(
                 $record,
                 $schemaDef,
-                $schemaPath
+                $schemaPath,
+                $resolvedMode
             );
 
             $modelData = $this->populateModelFromRecord(
@@ -581,9 +615,11 @@ class MenuService
             );
         }
 
+        $projected = $schemaDef->projectForMode($resolvedMode, $modelData);
+
         return [
-            'schema' => $schemaDef->schema(),
-            'model' => $modelData,
+            'schema' => $projected['schema'],
+            'model' => $projected['model'],
             'schema_updated_at' => $this->getFileTimestamp($schemaPath),
         ];
     }
@@ -792,12 +828,23 @@ class MenuService
     }
 
     /**
-     * Validate that a schema file's 'schema.properties' and 'model' sections are in sync.
+     * Validate that a schema file's 'schema.properties', 'model', and 'operations' sections are in sync.
      */
     protected function validateSchemaStructure(
         SchemaDefinition $schemaDef,
         string $schemaPath
     ): void {
+        $schemaFile = basename($schemaPath);
+        $unknownOperations = $schemaDef->unknownOperationFields();
+
+        if ($unknownOperations !== []) {
+            throw new InvalidArgumentException(
+                "Invalid schema [{$schemaFile}]: 'operations' references unknown field(s) ["
+                . implode(', ', $unknownOperations)
+                . '].'
+            );
+        }
+
         $original = $schemaDef->originalDocument();
 
         // Only enforce 'model' parity when the file uses the AsasFlow { "schema": ..., "model": ... } wrapper
@@ -805,7 +852,6 @@ class MenuService
             return;
         }
 
-        $schemaFile = basename($schemaPath);
         $propertyKeys = array_keys($schemaDef->properties());
 
         if ($propertyKeys === []) {
@@ -849,12 +895,14 @@ class MenuService
     protected function extractAndValidateRecordData(
         $record,
         SchemaDefinition $schemaDef,
-        string $schemaPath
+        string $schemaPath,
+        string $mode = SchemaDefinition::MODE_EDIT
     ): array {
         $schemaFile = basename($schemaPath);
         $attributes = array_keys($record->getAttributes());
         $fillable = $record->getFillable();
         $knownColumns = array_values(array_unique(array_merge($attributes, $fillable)));
+        $excludedForMode = $schemaDef->excludedFields($mode);
 
         $unknownKeys = [];
 
@@ -862,7 +910,7 @@ class MenuService
             $key = (string) $key;
             $propertyConfig = is_array($property) ? $property : [];
 
-            if ($schemaDef->isVirtualProperty($propertyConfig)) {
+            if ($schemaDef->isVirtualProperty($propertyConfig) || in_array($key, $excludedForMode, true)) {
                 continue;
             }
 
@@ -894,7 +942,7 @@ class MenuService
                 . $record::class
                 . ']. Available model attributes: ['
                 . implode(', ', $knownColumns)
-                . '].'
+                . ']. If this is an intentional non-database field (e.g. confirmation, filter, or action-only input), mark it with "virtual": true (or "filterOnly": true / "persist": false) in the schema, or enable \'resolver\' => true in config/menu.php for custom fetching. See documentation: docs/1.0/how_to_use/schema_formatting#scenario-virtual-fields.'
             );
         }
 
@@ -1044,5 +1092,112 @@ class MenuService
         }
 
         return ctype_digit($trimmed) ? (int) $trimmed : $trimmed;
+    }
+
+    /**
+     * Resolve the schema operation mode ('create' or 'edit').
+     * Defaults to 'edit' when a record ID is present and 'create' otherwise.
+     */
+    protected function resolveSchemaMode(?string $mode, int|string|null $normalizedId): string
+    {
+        if ($mode === null || trim($mode) === '') {
+            return $normalizedId !== null
+                ? SchemaDefinition::MODE_EDIT
+                : SchemaDefinition::MODE_CREATE;
+        }
+
+        $normalized = strtolower(trim($mode));
+
+        if (!in_array($normalized, [SchemaDefinition::MODE_CREATE, SchemaDefinition::MODE_EDIT], true)) {
+            throw new InvalidArgumentException(
+                "Invalid schema mode [{$mode}]. Supported modes are: create, edit."
+            );
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Determine whether the target menu resource or custom action enables a convention-driven
+     * schema resolver (`'resolver' => true`) and return its target controller class, method, and modes.
+     *
+     * @return ?array{controller: string, method: string, modes: array<int, string>}
+     */
+    protected function resolveConventionSchemaResolver(
+        $module,
+        ?MenuDefinition $definition,
+        ?string $actionName
+    ): ?array {
+        if ($definition === null || !$definition->hasController()) {
+            return null;
+        }
+
+        if ($actionName !== null) {
+            if (!$definition->customActionHasResolver($actionName)) {
+                return null;
+            }
+
+            $method = $definition->customActionResolverMethod($actionName);
+            $modes = $definition->customActionResolverModes($actionName);
+        } else {
+            if (!$definition->hasSchemaResolver()) {
+                return null;
+            }
+
+            $method = $definition->schemaResolverMethod();
+            $modes = $definition->schemaResolverModes();
+        }
+
+        $controllerNamespace = app(GeneratorSupport::class)->controllerNamespace($module, $definition);
+        $controllerClass = $controllerNamespace . '\\' . $definition->controllerClass;
+
+        return [
+            'controller' => $controllerClass,
+            'method' => $method,
+            'modes' => $modes,
+        ];
+    }
+
+    /**
+     * Invoke a convention-driven schema resolver method on the resource controller via Laravel's container.
+     *
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    protected function invokeConventionSchemaResolver(
+        string $moduleName,
+        string $controllerClass,
+        string $method,
+        int|string|null $id,
+        array $context
+    ): array {
+        if (!class_exists($controllerClass)) {
+            throw new InvalidArgumentException(
+                "Controller class [{$controllerClass}] is missing for schema resolver [{$method}]. "
+                . "Run 'php artisan asasflow:generate-controllers {$moduleName}' to generate it."
+            );
+        }
+
+        $controller = app()->make($controllerClass);
+
+        if (!method_exists($controller, $method)) {
+            throw new InvalidArgumentException(
+                "Schema resolver method [{$method}] is missing on controller [{$controllerClass}]. "
+                . "Run 'php artisan asasflow:generate-controllers {$moduleName}' to generate it."
+            );
+        }
+
+        $resolved = app()->call([$controller, $method], [
+            'id' => $id,
+            'context' => $context,
+        ]);
+
+        if (!is_array($resolved)) {
+            throw new InvalidArgumentException(
+                "Schema resolver [{$controllerClass}::{$method}()] must return an array."
+            );
+        }
+
+        return $resolved;
     }
 }

@@ -4,13 +4,13 @@
     
 - ## Getting Started
     - [Create Module](/{{route}}/{{version}}/getting_started/create_module)
+    - [Menu Format & Code Generators](/{{route}}/{{version}}/getting_started/menu_and_Generators)
     - [Database Seeders & Factories](/{{route}}/{{version}}/getting_started/seeders_and_factories)
-    - [Generate Menu](/{{route}}/{{version}}/getting_started/create_menu)
-    - [Generate Controllers & Routes](/{{route}}/{{version}}/getting_started/controller_and_routes)
-    - [Create Permissions](/{{route}}/{{version}}/getting_started/permissions)
+    - [Roles & Permissions](/{{route}}/{{version}}/getting_started/permissions)
 - ## Features
     - [Settings](/{{route}}/{{version}}/features/settings)
     - [Cache](/{{route}}/{{version}}/features/cache)
+    - [Entity Scopes (Portal Users)](/{{route}}/{{version}}/features/entity_scopes)
 - ## How To Use
     - [Schema Formatting & Scenarios](/{{route}}/{{version}}/how_to_use/schema_formatting)
     - [Unified Responses & Pagination](/{{route}}/{{version}}/how_to_use/responses_and_pagination)

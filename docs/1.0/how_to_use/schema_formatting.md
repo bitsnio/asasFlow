@@ -13,6 +13,8 @@
     - [Scenario 5: Package-Owned Models (`generator.model: false`)](#scenario-package-models)
     - [Scenario 6: Custom Action Schemas (`{resource}.{action}.json`)](#scenario-action-schemas)
     - [Scenario 7: Auto-Generated Codes, Read-Only & Password Fields](#scenario-special-fields)
+    - [Scenario 8: Operation-Scoped Field Restrictions (`operations.edit` / `hideOnEdit`)](#scenario-operation-restrictions)
+    - [Scenario 9: Convention-Driven Custom Schema Resolvers (`'resolver' => true`)](#scenario-custom-resolvers)
 
 <a name="overview"></a>
 ## Overview
@@ -309,3 +311,170 @@ When a custom action on a resource in `config/menu.php` requires user input in a
   Any field with `"type": "password"`, `"writeOnly": true`, or `widget.formlyConfig.props.type = "password"` is validated on `POST`/`PUT` but automatically excluded from generated API `JsonResource` responses.
 - **Auto-Generated Codes (`code`, `work_order_number`, `invoice_number`)**:
   Configured per module in `Modules/{Module}/config/config.php` under `'codes'`. See [Automatic Code Generation](/{{route}}/{{version}}/how_to_use/code_generation) for the 3 form patterns (Hidden, Read-Only/Disabled, and Optional Manual Override).
+
+---
+
+<a name="scenario-operation-restrictions"></a>
+### Scenario 8: Operation-Scoped Field Restrictions (`operations.edit` / `hideOnEdit`)
+
+Sometimes a field should appear when **creating** a record (e.g. `password` on Users) but must be **hidden** or **read-only** when **editing** that record — and equally must not be accepted or overwritten by `PUT`/`PATCH` update requests.
+
+AsasFlow supports operation-scoped restrictions generically for **any** schema using either a top-level `"operations"` block, per-property flags, or both together.
+
+#### Option 1: Top-Level `"operations"` Block (Recommended)
+
+```json
+{
+  "$id": "https://api.bitsnio.com/schemas/tenant-user-management.json",
+  "version": "1.1.0",
+  "operations": {
+    "edit": {
+      "exclude": ["password"],
+      "readonly": ["email"]
+    },
+    "create": {
+      "exclude": []
+    }
+  },
+  "schema": {
+    "title": "Tenant & User Management Form",
+    "type": "object",
+    "required": ["firstName", "lastName", "email", "password", "site_id"],
+    "properties": {
+      "firstName": { "type": "string", "title": "First Name", "maxLength": 100 },
+      "lastName": { "type": "string", "title": "Last Name", "maxLength": 100 },
+      "email": { "type": "string", "title": "Email Address", "format": "email" },
+      "password": { "type": "password", "title": "Password", "minLength": 8 },
+      "site_id": { "type": "integer", "title": "Assigned Site" }
+    }
+  },
+  "model": {
+    "firstName": "",
+    "lastName": "",
+    "email": "",
+    "password": "",
+    "site_id": null
+  }
+}
+```
+
+#### Option 2: Per-Property Shorthand Flags
+
+You can equivalently annotate individual properties (including nested object or array-item properties):
+
+- `"hideOnEdit": true` — excludes the field in `edit` mode
+- `"hideOnCreate": true` — excludes the field in `create` mode
+- `"readOnlyOnEdit": true` — renders the field with `"readOnly": true` in `edit` mode and strips it from `PUT`/`PATCH` validation
+- `"readOnlyOnCreate": true` — renders the field with `"readOnly": true` in `create` mode and strips it from `POST` validation
+
+```json
+"password": {
+  "type": "password",
+  "title": "Password",
+  "minLength": 8,
+  "hideOnEdit": true
+},
+"email": {
+  "type": "string",
+  "title": "Email Address",
+  "format": "email",
+  "readOnlyOnEdit": true
+}
+```
+
+#### How AsasFlow Enforces Operation Restrictions End-to-End
+
+1. **Dynamic Form Projection (`GET /schema`)**:
+   - **Create mode** (`GET /schema?link=core/access/users`, or explicit `?mode=create`): applies `operations.create` rules.
+   - **Edit mode** (`GET /schema?link=core/access/users&id=1`, or explicit `?mode=edit`):
+     - Fields in `edit.exclude` (or `hideOnEdit: true`) are removed from `schema.properties`, `schema.required`, and `model`.
+     - Fields in `edit.readonly` (or `readOnlyOnEdit: true`) remain in `schema.properties` and `model`, receive `"readOnly": true`, and are removed from `schema.required`.
+   - Internal flags (`hideOnEdit`, `readOnlyOnEdit`, etc.) are stripped from the projected JSON Schema response.
+   - Any typo in `operations` (referencing a field that does not exist in `schema.properties`) returns HTTP `422`.
+2. **Server-Side Validation (`RequestGenerator`)**:
+   - When regenerating requests (`php artisan asasflow:generate-from-schema {Module} --only=requests`), `RequestGenerator` detects mode differences and emits separate `PUT`/`PATCH` vs. `POST` validation rules inside `// @asasflow:generated-rules:start ... end`:
+     ```php
+     if ($this->isMethod('PUT') || $this->isMethod('PATCH')) {
+         return [
+             'firstName' => ['required', 'string', 'max:100'],
+             'lastName' => ['required', 'string', 'max:100'],
+             'site_id' => ['required', 'integer'],
+         ];
+     }
+
+     return [
+         'firstName' => ['required', 'string', 'max:100'],
+         'lastName' => ['required', 'string', 'max:100'],
+         'email' => ['required', 'string', 'email'],
+         'password' => ['required', 'string', 'min:8'],
+         'site_id' => ['required', 'integer'],
+     ];
+     ```
+   - Because Laravel's `$request->validated()` only returns fields present in `rules()`, `PUT`/`PATCH` requests automatically drop excluded and read-only fields even if a client manually submits them.
+3. **Database & Model Generation Unaffected**:
+   - `MigrationGenerator` and `ModelGenerator` still inspect the full schema so database columns and `$fillable` attributes remain intact for creation.
+
+---
+
+<a name="scenario-custom-resolvers"></a>
+### Scenario 9: Convention-Driven Custom Schema Resolvers (`'resolver' => true`)
+
+By default, when `GET /schema?link=...&id={id}` is called, AsasFlow loads the record from the resource's Eloquent model (`Model::findOrFail($id)`) and maps its attributes directly onto `"model"`.
+
+When an action schema (or resource schema) requires **custom fetching logic** — for example, loading a user's assigned roles formatted as `[{ "label": "...", "value": ... }]` for a multi-select dialog (`users.edit-roles.json`), or aggregating cross-table data — enable **`'resolver' => true`** in `config/menu.php`:
+
+```php
+'actions' => [
+    'editRoles' => [
+        'method' => 'POST',
+        'permissionLabel' => 'View and Edit User Roles',
+        'icon' => 'pi pi-user-edit',
+        'scope' => 'row',
+        'confirm' => false,
+        'schema' => true,
+        'resolver' => true,
+        'presentation' => 'dialog',
+    ],
+],
+```
+
+#### Strict Naming Convention (No Custom Names)
+
+AsasFlow derives the resolver method name automatically on the resource's controller:
+
+| Target in `config/menu.php` | Generated & Invoked Controller Method |
+| :--- | :--- |
+| Custom action `editRoles` with `'resolver' => true` | `resolveEditRolesSchema(int\|string\|null $id, array $context = []): array` |
+| Custom action `lockServices` with `'resolver' => true` | `resolveLockServicesSchema(int\|string\|null $id, array $context = []): array` |
+| Resource node with `'resolver' => true` | `resolveSchema(int\|string\|null $id, array $context = []): array` |
+
+#### Auto-Scaffolding & Missing-Resolver Sync
+
+Run `php artisan asasflow:generate-controllers {Module}` (or `--controllers-only`):
+
+- On **new** controllers, AsasFlow creates both the action method (`editRoles`) and its resolver stub (`resolveEditRolesSchema`).
+- On **existing** controllers, `ControllerActionSynchronizer` checks for any missing action or resolver methods and appends **only** the missing stubs without modifying existing methods.
+
+#### Implementing the Resolver
+
+```php
+public function resolveEditRolesSchema(int|string|null $id, array $context = []): array
+{
+    $user = Users::withoutSiteScope()->with('roles')->findOrFail($id);
+
+    return [
+        'roles' => $user->roles
+            ->map(fn ($role): array => [
+                'label' => (string) $role->name,
+                'value' => $role->id,
+            ])
+            ->values()
+            ->all(),
+    ];
+}
+```
+
+- **Laravel DI Supported**: Resolver methods are invoked through Laravel's container (`app()->call()`), so you may type-hint `Request` or any service alongside `$id` and `$context`.
+- **Key Filtering**: AsasFlow populates only keys defined in the schema's `"model"` / `"schema.properties"`, keeping default values for any omitted keys and applying any `operations` mode projections.
+- **Modes (`on`)**: `'resolver' => true` runs on `edit` mode (when `id` is provided) by default. To also resolve dynamic defaults on Create (`id` absent), use `'resolver' => ['enabled' => true, 'on' => ['create', 'edit']]`.
+- **Errors**: Throwing `ModelNotFoundException` (e.g. `findOrFail($id)`) returns HTTP `404`; forgetting to scaffold the resolver method returns HTTP `422` prompting you to run `asasflow:generate-controllers`.

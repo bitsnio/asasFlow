@@ -23,9 +23,17 @@ class TenantContext
     protected static ?string $originalPrefix = null;
     protected static bool $scopingDisabled = false;
     protected static bool $siteScopingDisabled = false;
+    protected static bool $entityScopingDisabled = false;
     protected static bool $resolvingAuthUser = false;
+    protected static bool $resolvingEntityScopes = false;
     protected static mixed $cachedAuthUser = null;
     protected static ?int $cachedRequestId = null;
+    /** @var ?array<string, array<int, int>> */
+    protected static ?array $explicitEntityScopes = null;
+    /** @var ?array<string, array<int, int>> */
+    protected static ?array $cachedEntityScopes = null;
+    protected static ?int $cachedEntityScopesRequestId = null;
+    protected static int|string|null $cachedEntityScopesUserId = null;
 
     /**
      * Initialize tenant (and optional site) from request.
@@ -273,6 +281,115 @@ class TenantContext
     {
         self::$cachedAuthUser = null;
         self::$cachedRequestId = null;
+        self::clearEntityScopesCache();
+    }
+
+    /**
+     * Explicitly override active entity scopes for the current execution context (e.g. jobs, CLI, tests).
+     * Pass null to revert to automatic authenticated-user resolution.
+     *
+     * @param  ?array<string, array<int, int|string>|int|string>  $scopes
+     */
+    public static function setEntityScopes(?array $scopes): void
+    {
+        if ($scopes === null) {
+            self::$explicitEntityScopes = null;
+            self::clearEntityScopesCache();
+
+            return;
+        }
+
+        $normalized = [];
+
+        foreach ($scopes as $type => $rawIds) {
+            $key = strtolower(trim((string) $type));
+            if ($key === '') {
+                continue;
+            }
+
+            $ids = is_array($rawIds) ? $rawIds : [$rawIds];
+            $cleanIds = array_values(array_unique(array_filter(
+                array_map('intval', $ids),
+                static fn (int $id): bool => $id > 0
+            )));
+
+            if ($cleanIds !== []) {
+                $normalized[$key] = $cleanIds;
+            }
+        }
+
+        self::$explicitEntityScopes = $normalized;
+        self::clearEntityScopesCache();
+    }
+
+    /**
+     * Return the active entity scopes for the current context or authenticated user:
+     * e.g. ['customer' => [1], 'customer_location' => [10]].
+     *
+     * Users with no rows in `asasflow_user_scopes` return [] (unscoped within their tenant).
+     *
+     * @return array<string, array<int, int>>
+     */
+    public static function getEntityScopes(): array
+    {
+        if (self::$explicitEntityScopes !== null) {
+            return self::$explicitEntityScopes;
+        }
+
+        if (self::$resolvingEntityScopes || self::$resolvingAuthUser) {
+            return [];
+        }
+
+        $user = self::resolveAuthenticatedUser();
+        if (!$user) {
+            return [];
+        }
+
+        $userId = $user instanceof Model ? $user->getKey() : ($user->id ?? null);
+        $requestId = app()->bound('request') ? spl_object_id(app('request')) : null;
+
+        if (
+            self::$cachedEntityScopes !== null
+            && self::$cachedEntityScopesUserId === $userId
+            && ($requestId === null || self::$cachedEntityScopesRequestId === $requestId)
+        ) {
+            return self::$cachedEntityScopes;
+        }
+
+        self::$resolvingEntityScopes = true;
+
+        try {
+            $scopes = [];
+
+            if (is_object($user) && method_exists($user, 'getEntityScopes')) {
+                $scopes = $user->getEntityScopes();
+            }
+
+            self::$cachedEntityScopes = is_array($scopes) ? $scopes : [];
+            self::$cachedEntityScopesUserId = $userId;
+            self::$cachedEntityScopesRequestId = $requestId;
+
+            return self::$cachedEntityScopes;
+        } finally {
+            self::$resolvingEntityScopes = false;
+        }
+    }
+
+    /**
+     * Return active IDs for a specific entity scope type (e.g. 'customer').
+     *
+     * @return array<int, int>
+     */
+    public static function getEntityScopeIds(string $scopeType): array
+    {
+        return self::getEntityScopes()[strtolower(trim($scopeType))] ?? [];
+    }
+
+    public static function clearEntityScopesCache(): void
+    {
+        self::$cachedEntityScopes = null;
+        self::$cachedEntityScopesUserId = null;
+        self::$cachedEntityScopesRequestId = null;
     }
 
     public static function isResolvingAuthUser(): bool
@@ -288,6 +405,14 @@ class TenantContext
     public static function isSiteScopingDisabled(): bool
     {
         return self::$siteScopingDisabled || self::$scopingDisabled || self::$resolvingAuthUser;
+    }
+
+    public static function isEntityScopingDisabled(): bool
+    {
+        return self::$entityScopingDisabled
+            || self::$scopingDisabled
+            || self::$resolvingAuthUser
+            || self::$resolvingEntityScopes;
     }
 
     /**
@@ -320,6 +445,21 @@ class TenantContext
         }
     }
 
+    /**
+     * Execute a callback with entity scoping temporarily disabled (keeping tenant scoping active).
+     */
+    public static function withoutEntityScoping(callable $callback): mixed
+    {
+        $previous = self::$entityScopingDisabled;
+        self::$entityScopingDisabled = true;
+
+        try {
+            return $callback();
+        } finally {
+            self::$entityScopingDisabled = $previous;
+        }
+    }
+
     public static function getTenantSlug(): ?string
     {
         return self::getCurrentTenant()?->getAttribute('slug');
@@ -327,7 +467,7 @@ class TenantContext
 
     public static function isTenantInitialized(): bool
     {
-        return self::$currentTenant !== null;
+        return self::getCurrentTenant() !== null;
     }
 
     public static function reset(): void
@@ -338,8 +478,12 @@ class TenantContext
         self::$initialized = false;
         self::$scopingDisabled = false;
         self::$siteScopingDisabled = false;
+        self::$entityScopingDisabled = false;
+        self::$resolvingEntityScopes = false;
         self::$cachedAuthUser = null;
         self::$cachedRequestId = null;
+        self::$explicitEntityScopes = null;
+        self::clearEntityScopesCache();
 
         if (app()->bound('current.tenant')) {
             app()->forgetInstance('current.tenant');

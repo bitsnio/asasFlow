@@ -28,6 +28,7 @@ class DropdownController extends Controller
             'module',
             'key',
             'include_all',
+            'scope_type',
         ];
 
         $filters = $request->except($reservedKeys);
@@ -41,6 +42,7 @@ class DropdownController extends Controller
             'module' => $request->query('module'),
             'key' => $request->query('key'),
             'include_all' => $request->query('include_all', true),
+            'scope_type' => $request->query('scope_type'),
         ];
 
         return $this->getDropdownData(

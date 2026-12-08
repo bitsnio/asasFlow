@@ -20,13 +20,15 @@ class SchemaController extends Controller
     {
         $link = (string) $request->query('link', '');
         $id = $request->query('id');
+        $rawMode = $request->query('mode');
+        $mode = is_string($rawMode) && trim($rawMode) !== '' ? trim($rawMode) : null;
 
         if ($link === '') {
             return $this->errorResponse('Query parameter [link] is required.', 422);
         }
 
         try {
-            $data = Menu::getSchemaByLink($link, $id);
+            $data = Menu::getSchemaByLink($link, $id, $mode);
 
             return $this->successResponse($data, 'Schema retrieved successfully.');
         } catch (ModelNotFoundException) {

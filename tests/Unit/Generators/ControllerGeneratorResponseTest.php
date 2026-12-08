@@ -159,3 +159,92 @@ it('is idempotent when run twice and preserves developer-customized methods duri
         ->toContain("'archive not implemented'")
         ->and(substr_count($syncedContent, 'public function index('))->toBe(1);
 });
+
+it('scaffolds convention-named schema resolver methods and syncs missing resolvers on existing controllers', function () {
+    $generator = app(ControllerGenerator::class);
+    $module = makeTestModule($this->tempDir, 'Core');
+
+    // Initial controller with editRoles (resolver enabled) and archive (resolver disabled)
+    $initialDef = new MenuDefinition(
+        module: 'Core',
+        name: 'users',
+        title: 'Users',
+        path: ['core', 'access', 'users'],
+        type: 'resource',
+        model: true,
+        controllerClass: 'UsersController',
+        resourceClass: 'UsersResource',
+        config: [
+            'actions' => [
+                'editRoles' => [
+                    'method' => 'POST',
+                    'schema' => true,
+                    'resolver' => true,
+                ],
+                'archive' => [
+                    'method' => 'POST',
+                    'schema' => false,
+                ],
+            ],
+        ],
+    );
+
+    $firstRun = $generator->generate($module, [$initialDef]);
+    $controllerPath = $firstRun[0]['full_path'];
+    $code = file_get_contents($controllerPath);
+
+    expect($firstRun[0]['action'])->toBe('created')
+        ->and($code)
+        ->toContain('public function editRoles(Request $request): JsonResponse')
+        ->toContain('public function resolveEditRolesSchema(int|string|null $id, array $context = []): array')
+        ->toContain('public function archive(Request $request): JsonResponse')
+        ->not->toContain('resolveArchiveSchema')
+        ->not->toContain('resolveSchema(');
+
+    // Simulate developer implementing resolveEditRolesSchema()
+    $customized = str_replace(
+        "public function resolveEditRolesSchema(int|string|null \$id, array \$context = []): array\n    {\n        return [];\n    }",
+        "public function resolveEditRolesSchema(int|string|null \$id, array \$context = []): array\n    {\n        return ['roles' => [['label' => 'Admin', 'value' => 1]]];\n    }",
+        $code,
+    );
+    file_put_contents($controllerPath, $customized);
+
+    // Enable resolver on a newly added action + resource-level resolver, then re-run generator
+    $updatedDef = new MenuDefinition(
+        module: 'Core',
+        name: 'users',
+        title: 'Users',
+        path: ['core', 'access', 'users'],
+        type: 'resource',
+        model: true,
+        controllerClass: 'UsersController',
+        resourceClass: 'UsersResource',
+        config: [
+            'resolver' => true,
+            'actions' => [
+                'editRoles' => [
+                    'method' => 'POST',
+                    'schema' => true,
+                    'resolver' => true,
+                ],
+                'assignPermissions' => [
+                    'method' => 'POST',
+                    'schema' => true,
+                    'resolver' => true,
+                ],
+            ],
+        ],
+    );
+
+    $secondRun = $generator->generate($module, [$updatedDef]);
+    $syncedCode = file_get_contents($controllerPath);
+
+    expect($secondRun[0]['action'])
+        ->toContain('assignPermissions')
+        ->toContain('resolveAssignPermissionsSchema')
+        ->toContain('resolveSchema')
+        ->and($syncedCode)
+        ->toContain("['roles' => [['label' => 'Admin', 'value' => 1]]]")
+        ->toContain('public function resolveAssignPermissionsSchema(int|string|null $id, array $context = []): array')
+        ->toContain('public function resolveSchema(int|string|null $id, array $context = []): array');
+});

@@ -10,8 +10,10 @@ class {{ CLASS }} extends JsonResource
 {{ TRAITS }}
     public function toArray(Request $request): array
     {
+        return [
         // @asasflow:generated-fields:start
-        return parent::toArray($request);
+            ...parent::toArray($request),
         // @asasflow:generated-fields:end
+        ];
     }
 }

@@ -88,6 +88,10 @@ class UpdateDocs extends Command
             $destinationPath
         );
 
+        File::cleanDirectory(
+            $destinationPath
+        );
+
         File::copyDirectory(
             $sourcePath,
             $destinationPath

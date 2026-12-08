@@ -92,10 +92,22 @@ class ResourceGenerator implements GeneratorInterface, SchemaArtifactGeneratorIn
             ];
         }
 
+        $fieldsContent = $this->buildFields($schema, $definition);
+
+        if ($this->hasLegacyWrappedReturnBlock($document)) {
+            $upgraded = $this->upgradeLegacyReturnBlock($document, $fieldsContent);
+            $this->files->writeFile($path, $upgraded, true);
+
+            return [
+                'action' => 'updated',
+                'path' => $path,
+            ];
+        }
+
         $this->files->updateGeneratedBlock(
             $path,
             'generated-fields',
-            $this->buildFields($schema, $definition),
+            $fieldsContent,
         );
 
         return [
@@ -179,13 +191,13 @@ class ResourceGenerator implements GeneratorInterface, SchemaArtifactGeneratorIn
     protected function buildFields(SchemaDefinition $schema, ?MenuDefinition $definition = null): string
     {
         if (!$this->support->featureEnabled('resource', 'schema_fields')) {
-            return '        return [];';
+            return '';
         }
 
         $properties = $schema->properties();
 
         if (!$properties) {
-            return '        return [];';
+            return '';
         }
 
         $fields = ['id'];
@@ -209,9 +221,7 @@ class ResourceGenerator implements GeneratorInterface, SchemaArtifactGeneratorIn
 
         $fields = array_values(array_unique($fields));
 
-        $lines = [
-            '        return [',
-        ];
+        $lines = [];
 
         foreach ($fields as $field) {
             $lines[] = '            '
@@ -219,9 +229,39 @@ class ResourceGenerator implements GeneratorInterface, SchemaArtifactGeneratorIn
                 . " => \$this->{$field},";
         }
 
-        $lines[] = '        ];';
-
         return implode(PHP_EOL, $lines);
+    }
+
+    /**
+     * Detect legacy resource files where `return [...]` or `return parent::toArray(...)`
+     * was wrapped inside the generated-fields markers instead of surrounding them.
+     */
+    protected function hasLegacyWrappedReturnBlock(string $document): bool
+    {
+        $pattern = '/\/\/ @asasflow:generated-fields:start(.*?)\/\/ @asasflow:generated-fields:end/s';
+
+        if (preg_match($pattern, $document, $matches) !== 1) {
+            return false;
+        }
+
+        return preg_match('/\breturn\s*(\[|parent::toArray\b)/', $matches[1]) === 1;
+    }
+
+    /**
+     * Upgrade a legacy outer-wrapped generated-fields block into the inner-array layout
+     * so developers can add custom fields before/after the generated block inside `return [ ... ];`.
+     */
+    protected function upgradeLegacyReturnBlock(string $document, string $fieldsContent): string
+    {
+        $pattern = '/^[ \t]*\/\/ @asasflow:generated-fields:start.*?\/\/ @asasflow:generated-fields:end/ms';
+
+        $replacement = "        return [\n"
+            . "        // @asasflow:generated-fields:start\n"
+            . $fieldsContent . "\n"
+            . "        // @asasflow:generated-fields:end\n"
+            . "        ];";
+
+        return (string) preg_replace($pattern, $replacement, $document, 1);
     }
 
     protected function shouldExcludeField(string $field, array $property): bool

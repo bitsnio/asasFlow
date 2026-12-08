@@ -3,6 +3,7 @@
 namespace Bitsnio\AsasFlow\Features\Cache\Services;
 
 use Bitsnio\AsasFlow\Features\Cache\Contracts\CacheKeyStrategy;
+use Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
@@ -36,6 +37,12 @@ class CacheKeyGenerator implements CacheKeyStrategy
 
         if (($config['include_user'] ?? true) && Auth::check()) {
             $parts[] = 'u:' . Auth::id();
+        }
+
+        $activeEntityScopes = TenantContext::getEntityScopes();
+        if ($activeEntityScopes !== []) {
+            $normalizedScopes = $this->normalizeQueryArray($activeEntityScopes);
+            $parts[] = 'es:' . md5(json_encode($normalizedScopes) ?: serialize($normalizedScopes));
         }
 
         if (!empty($context)) {

@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Bitsnio\AsasFlow\Console\Commands\Database;
 
+use Bitsnio\AsasFlow\Features\Tenancy\Models\Tenant;
+use Bitsnio\AsasFlow\Features\Tenancy\Services\TenantContext;
 use Bitsnio\AsasFlow\Foundation\Contracts\ModuleRepositoryInterface;
 use Bitsnio\AsasFlow\Foundation\Support\ModuleDefinition;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -15,6 +18,7 @@ class SeedCommand extends Command
     protected $signature = 'asasflow:seed
                             {module? : The module to seed (omit to seed all modules)}
                             {--class= : The class name of the root seeder}
+                            {--tenant= : Target tenant ID or slug to seed data into}
                             {--database= : The database connection to use}
                             {--force : Force the operation in production}';
 
@@ -27,7 +31,25 @@ class SeedCommand extends Command
 
     public function handle(ModuleRepositoryInterface $modules): int
     {
+        $tenantInitializedHere = false;
+
         try {
+            $tenantOption = $this->option('tenant');
+
+            if ($tenantOption !== null && trim((string) $tenantOption) !== '') {
+                $tenant = $this->resolveTargetTenant(trim((string) $tenantOption));
+
+                if (! $tenant) {
+                    $this->error("Tenant [{$tenantOption}] not found.");
+
+                    return self::FAILURE;
+                }
+
+                TenantContext::setTenant($tenant);
+                $tenantInitializedHere = true;
+                $this->components->info("Targeting tenant [#{$tenant->getKey()} — {$tenant->getAttribute('name')} ({$tenant->getAttribute('slug')})]");
+            }
+
             $moduleName = $this->argument('module');
 
             if ($moduleName !== null && trim((string) $moduleName) !== '') {
@@ -42,7 +64,7 @@ class SeedCommand extends Command
                 return $this->seedModule($module) ? self::SUCCESS : self::FAILURE;
             }
 
-            $all = $modules->all();
+            $all = $this->orderModulesForSeeding($modules->all());
 
             if (empty($all)) {
                 $this->warn('No AsasFlow modules found to seed.');
@@ -67,7 +89,60 @@ class SeedCommand extends Command
             }
 
             return self::FAILURE;
+        } finally {
+            if ($tenantInitializedHere) {
+                TenantContext::reset();
+            }
         }
+    }
+
+    protected function resolveTargetTenant(string $identifier): ?Model
+    {
+        $tenantModel = (string) config('asasflow.tenancy.tenant_model', Tenant::class);
+
+        if (! class_exists($tenantModel)) {
+            $tenantModel = Tenant::class;
+        }
+
+        $query = $tenantModel::query();
+
+        if (ctype_digit($identifier)) {
+            return $query->where('id', (int) $identifier)->first();
+        }
+
+        return $query->where('slug', $identifier)
+            ->orWhere('domain', $identifier)
+            ->first();
+    }
+
+    /**
+     * Order modules so foundational modules (Core, Vms, Crm, FieldOps, Receivables, Payables)
+     * always seed in dependency-safe order when running `asasflow:seed` without a module argument.
+     *
+     * @param  array<string, ModuleDefinition>  $modules
+     * @return array<int, ModuleDefinition>
+     */
+    protected function orderModulesForSeeding(array $modules): array
+    {
+        $priority = [
+            'core' => 10,
+            'vms' => 20,
+            'crm' => 30,
+            'fieldops' => 40,
+            'receivables' => 50,
+            'payables' => 60,
+        ];
+
+        $list = array_values($modules);
+
+        usort($list, static function (ModuleDefinition $a, ModuleDefinition $b) use ($priority): int {
+            $pa = $priority[strtolower($a->getName())] ?? 100;
+            $pb = $priority[strtolower($b->getName())] ?? 100;
+
+            return $pa <=> $pb ?: strcmp($a->getName(), $b->getName());
+        });
+
+        return $list;
     }
 
     protected function seedModule(ModuleDefinition $module): bool

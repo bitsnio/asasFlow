@@ -23,6 +23,7 @@ return [
     'modules' => require __DIR__ . '/asasflow/modules.php',
     'cache' => require __DIR__ . '/asasflow/cache.php',
     'tenancy' => require __DIR__ . '/asasflow/tenancy.php',
+    'scopes' => require __DIR__ . '/asasflow/scopes.php',
     'codes' => require __DIR__ . '/asasflow/codes.php',
     'generators' => require __DIR__ . '/asasflow/generators.php',
     'dropdown' => require __DIR__ . '/asasflow/dropdown.php',

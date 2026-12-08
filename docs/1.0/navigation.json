@@ -8,17 +8,15 @@
       "group": "Features",
       "pages": [
         "features/cache",
-        "features/settings"
+        "features/settings",
+        "features/entity_scopes"
       ]
     },
     {
       "group": "Getting started",
       "pages": [
-        "getting_started/updated_Generator_guide",
         "getting_started/create_module",
         "getting_started/menu_and_Generators",
-        "getting_started/create_menu",
-        "getting_started/controller_and_routes",
         "getting_started/seeders_and_factories",
         "getting_started/permissions"
       ]

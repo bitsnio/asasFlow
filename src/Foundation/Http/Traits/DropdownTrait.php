@@ -34,7 +34,11 @@ trait DropdownTrait
         array $options = [],
     ): JsonResponse {
         $normalizedTable = strtolower(trim($table));
-        $isVirtual = in_array($normalizedTable, ['modules', 'permissions', 'settings'], true);
+        $isVirtual = in_array(
+            $normalizedTable,
+            ['modules', 'permissions', 'settings', 'entity_scopes', 'entity_scope_records'],
+            true
+        );
 
         $executeResolution = function () use (
             $table,

@@ -148,3 +148,23 @@ it('fails when targeting a non-existent module', function () {
 
     expect($seedExitCode)->toBe(1);
 });
+
+it('fails cleanly when asasflow:seed targets a non-existent --tenant', function () {
+    \Illuminate\Support\Facades\Schema::dropIfExists('asasflow_tenants');
+    \Illuminate\Support\Facades\Schema::create('asasflow_tenants', function (\Illuminate\Database\Schema\Blueprint $table) {
+        $table->id();
+        $table->string('slug')->unique();
+        $table->string('name');
+        $table->string('domain')->nullable();
+        $table->boolean('is_active')->default(true);
+        $table->softDeletes();
+        $table->timestamps();
+    });
+
+    $exitCode = Artisan::call('asasflow:seed', [
+        'module' => 'Blog',
+        '--tenant' => '999',
+    ]);
+
+    expect($exitCode)->toBe(1);
+});

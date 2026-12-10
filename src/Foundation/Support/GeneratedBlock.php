@@ -70,31 +70,45 @@ class GeneratedBlock
             . ':end[^\r\n]*$)/ms';
     }
 
-     public static function replace(
+    public static function extract(
+        string $document,
+        string $name
+    ): ?string {
+        if (preg_match(self::pattern($name), $document, $matches) !== 1) {
+            return null;
+        }
+
+        return $matches[2];
+    }
+
+    public static function replace(
         string $content,
         string $marker,
         string $replacement,
     ): string {
-        $start = "// @asasflow:{$marker}:start";
-        $end = "// @asasflow:{$marker}:end";
+        $pattern = self::pattern($marker);
+        $count = 0;
 
-        $pattern = '/' . preg_quote($start, '/') .
-            '.*?' . preg_quote($end, '/') . '/s';
-
-        $replacementBlock = $start . PHP_EOL
-            . $replacement . PHP_EOL
-            . '        ' . $end;
-
-        $result = preg_replace(
+        $result = preg_replace_callback(
             $pattern,
-            $replacementBlock,
+            static function (array $matches) use ($replacement): string {
+                preg_match('/^[ \t]*/', $matches[1], $indentMatch);
+                $startIndent = $indentMatch[0] ?? '';
+
+                $endLine = preg_replace('/^[ \t]*/', $startIndent, $matches[3], 1) ?? $matches[3];
+                $body = $replacement === ''
+                    ? ''
+                    : rtrim($replacement, "\r\n") . PHP_EOL;
+
+                return $matches[1] . $body . $endLine;
+            },
             $content,
             1,
             $count,
         );
 
         if ($result === null || $count !== 1) {
-            throw new \RuntimeException(
+            throw new RuntimeException(
                 "Could not replace generated block: {$marker}"
             );
         }

@@ -281,6 +281,7 @@ AsasFlow is designed so re-running generators never destroys your custom code:
 | **Controllers** | `ControllerActionSynchronizer` checks existing methods and appends **only missing** CRUD, custom action, or resolver (`resolve*Schema`) methods at the bottom of the class. |
 | **Routes (`routes/api.php`)** | `RouteFileSynchronizer` incrementally injects only missing routes while preserving custom route definitions. |
 | **Models** | Only replaces code inside `// @asasflow:generated-fillable:start..end`, `generated-casts`, and `generated-relations` markers. |
+| **Migrations** | Before execution, updates `// @asasflow:columns:start..end` in-place while preserving custom columns, unique constraints, and indexes placed outside the markers. After execution, adds new columns via `Schema::hasColumn`-guarded `*_add_columns_to_{table}_table.php` alter migrations and reports any removed/modified column drift — pass `--force` to safely re-sync **only** the `@asasflow:columns` block in-place for `migrate:fresh` without overwriting custom code outside the markers. |
 | **FormRequests** | Only replaces rules inside `// @asasflow:generated-rules:start..end` (including mode-aware `PUT`/`PATCH` vs `POST` rules). |
 | **API Resources** | Only replaces fields inside `// @asasflow:generated-fields:start..end` **inside `return [ ... ];`**, preserving custom computed fields added outside the markers (e.g. `'site' => $this->site?->name,`). |
 | **JSON Schemas** | Developer-owned after initial creation; never overwritten by generators. |

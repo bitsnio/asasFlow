@@ -11,7 +11,7 @@ return new class extends Migration
         Schema::create('{{ table }}', function (Blueprint $table) {
             $table->id();
             // @asasflow:columns:start
-        {{ columns }}
+{{ columns }}
             // @asasflow:columns:end
             $table->timestamps();
             $table->softDeletes();

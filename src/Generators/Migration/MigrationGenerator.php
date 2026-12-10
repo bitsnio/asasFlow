@@ -102,9 +102,9 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
     ): array {
         $existingCreateFile = $this->findCreateMigration($migrationPath, $table);
 
-        // 1. If no create migration exists yet, or --force is passed: create/overwrite the create migration
-        if (!$existingCreateFile || $force) {
-            $path = $existingCreateFile ?? rtrim($migrationPath, '/')
+        // 1. No create migration exists yet -> create a fresh create migration from stub
+        if (!$existingCreateFile) {
+            $path = rtrim($migrationPath, '/')
                 . '/'
                 . date('Y_m_d_His', $timestamp)
                 . '_create_'
@@ -120,12 +120,47 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
             );
 
             return [
-                'action' => $existingCreateFile ? 'regenerated' : 'created',
+                'action' => 'created',
                 'path' => $path,
             ];
         }
 
-        // 2. If the create migration exists, check if it has already been executed in the DB
+        // 2. When --force is passed on an existing create migration:
+        //    - If @asasflow:columns markers exist, update ONLY the managed columns block
+        //      so custom columns, unique constraints, and indexes outside the markers are preserved.
+        //    - Otherwise regenerate the entire file from stub.
+        if ($force) {
+            $document = $this->files->read($existingCreateFile);
+
+            if (GeneratedBlock::has($document, 'columns')) {
+                $this->files->updateGeneratedBlock(
+                    $existingCreateFile,
+                    'columns',
+                    $this->buildColumnsFromArray($columns),
+                );
+
+                return [
+                    'action' => 'updated-generated-columns (forced)',
+                    'path' => $existingCreateFile,
+                ];
+            }
+
+            $class = 'Create' . Str::studly($table) . 'Table';
+
+            $this->files->writeFile(
+                $existingCreateFile,
+                $this->buildCreateContentFromColumns($class, $table, $columns),
+                true,
+            );
+
+            return [
+                'action' => 'regenerated',
+                'path' => $existingCreateFile,
+            ];
+        }
+
+        // 3. If the create migration exists and has NOT been executed in the DB yet,
+        //    update its @asasflow:columns block in-place.
         if (!$this->isMigrationExecuted($existingCreateFile, $table)) {
             $document = $this->files->read($existingCreateFile);
 
@@ -148,11 +183,21 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
             ];
         }
 
-        // 3. The create migration HAS already been run!
-        // Check if there are new columns in the schema that do not exist in the DB table yet.
+        // 4. The create migration HAS already been run!
+        //    Check for new columns missing in the live DB table AND detect any removed/modified
+        //    columns inside the create migration's @asasflow:columns block.
         $missingColumns = $this->findMissingColumnsForTable($table, $columns);
+        $drift = $this->detectGeneratedBlockDrift($existingCreateFile, $columns);
+        $driftSummary = $this->formatDriftSummary($drift);
 
         if (empty($missingColumns)) {
+            if ($driftSummary !== null) {
+                return [
+                    'action' => "skipped (already executed; schema drift — {$driftSummary}. Re-run with --force to sync @asasflow:columns in-place for migrate:fresh)",
+                    'path' => $existingCreateFile,
+                ];
+            }
+
             return [
                 'action' => 'skipped (up-to-date)',
                 'path' => $existingCreateFile,
@@ -177,10 +222,15 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
         );
 
         $addedNames = implode(', ', array_keys($missingColumns));
+        $action = ($pendingAlterFile ? 'updated-alter-migration' : 'created-alter-migration')
+            . " (added: {$addedNames})";
+
+        if ($driftSummary !== null) {
+            $action .= "; create migration drift — {$driftSummary} (re-run with --force to sync @asasflow:columns)";
+        }
 
         return [
-            'action' => ($pendingAlterFile ? 'updated-alter-migration' : 'created-alter-migration')
-                . " (added: {$addedNames})",
+            'action' => $action,
             'path' => $alterPath,
         ];
     }
@@ -541,12 +591,122 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
     }
 
     /**
+     * Detects columns inside the create migration's `@asasflow:columns` block
+     * that were removed or modified in the current schema definition.
+     *
+     * @param  array<string, array<string, mixed>>  $expectedColumns
+     * @return array{removed: array<int, string>, modified: array<int, string>}
+     */
+    protected function detectGeneratedBlockDrift(string $createFilePath, array $expectedColumns): array
+    {
+        $document = $this->files->read($createFilePath);
+        $currentColumns = $this->extractGeneratedColumnDefinitions($document);
+
+        if ($currentColumns === []) {
+            return ['removed' => [], 'modified' => []];
+        }
+
+        $expectedByLower = [];
+
+        foreach ($expectedColumns as $name => $columnMeta) {
+            $rendered = trim($this->column($columnMeta));
+            if ($rendered === '') {
+                continue;
+            }
+
+            $expectedByLower[strtolower((string) $name)] = [
+                'name' => (string) $name,
+                'line' => $rendered,
+            ];
+        }
+
+        $removed = [];
+        $modified = [];
+
+        foreach ($currentColumns as $lowerName => $existing) {
+            if (!isset($expectedByLower[$lowerName])) {
+                $removed[] = $existing['name'];
+
+                continue;
+            }
+
+            if ($existing['line'] !== $expectedByLower[$lowerName]['line']) {
+                $modified[] = $existing['name'];
+            }
+        }
+
+        return [
+            'removed' => $removed,
+            'modified' => $modified,
+        ];
+    }
+
+    /**
+     * Extracts column names and Blueprint lines from inside `// @asasflow:columns:start..end`.
+     *
+     * @return array<string, array{name: string, line: string}>
+     */
+    protected function extractGeneratedColumnDefinitions(string $document): array
+    {
+        $block = GeneratedBlock::extract($document, 'columns');
+
+        if ($block === null || trim($block) === '') {
+            return [];
+        }
+
+        $definitions = [];
+
+        foreach (preg_split('/\r?\n/', $block) ?: [] as $rawLine) {
+            $trimmed = trim($rawLine);
+
+            if ($trimmed === '' || str_starts_with($trimmed, '//')) {
+                continue;
+            }
+
+            if (preg_match('/^\$table->[a-zA-Z_][a-zA-Z0-9_]*\(\s*[\'"]([^\'"]+)[\'"]/', $trimmed, $matches) === 1) {
+                $colName = $matches[1];
+                $definitions[strtolower($colName)] = [
+                    'name' => $colName,
+                    'line' => $trimmed,
+                ];
+            }
+        }
+
+        return $definitions;
+    }
+
+    /**
+     * Formats drift metadata into a concise human-readable summary, or null when in sync.
+     *
+     * @param  array{removed: array<int, string>, modified: array<int, string>}  $drift
+     */
+    protected function formatDriftSummary(array $drift): ?string
+    {
+        $parts = [];
+
+        if (!empty($drift['removed'])) {
+            $parts[] = 'removed: ' . implode(', ', $drift['removed']);
+        }
+
+        if (!empty($drift['modified'])) {
+            $parts[] = 'modified: ' . implode(', ', $drift['modified']);
+        }
+
+        return $parts === [] ? null : implode('; ', $parts);
+    }
+
+    /**
      * Builds the content for an incremental `Schema::table` alter migration.
      *
-     * @param array<string, array<string, mixed>> $missingColumns
+     * Each column addition and rollback drop is guarded with `Schema::hasColumn`
+     * so re-running `migrate:fresh` after syncing the create migration never fails
+     * with duplicate-column or missing-column errors.
+     *
+     * @param  array<string, array<string, mixed>>  $missingColumns
      */
     protected function buildAlterContent(string $table, array $missingColumns): string
     {
+        $quotedTable = var_export($table, true);
         $upLines = [];
         $downLines = [];
 
@@ -554,8 +714,13 @@ class MigrationGenerator implements SchemaArtifactGeneratorInterface
             $line = $this->column($column);
 
             if ($line !== '') {
-                $upLines[] = '            ' . $line;
-                $downLines[] = '                ' . var_export($name, true) . ',';
+                $quotedCol = var_export($name, true);
+                $upLines[] = "            if (!Schema::hasColumn({$quotedTable}, {$quotedCol})) {"
+                    . PHP_EOL . '                ' . $line
+                    . PHP_EOL . '            }';
+                $downLines[] = "            if (Schema::hasColumn({$quotedTable}, {$quotedCol})) {"
+                    . PHP_EOL . "                \$table->dropColumn({$quotedCol});"
+                    . PHP_EOL . '            }';
             }
         }
 
